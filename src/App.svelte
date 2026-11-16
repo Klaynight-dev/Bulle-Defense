@@ -38,6 +38,12 @@
       <div class="board" style:width="{size.w}px" style:height="{size.h}px">
         <canvas bind:this={canvas} width={W} height={H}></canvas>
         {#if ui.boss && !ui.menu}<BossBar />{/if}
+        {#if ui.active && ui.paused && !ui.menu}
+          <div class="pause-badge">
+            <b>⏸ PAUSE TACTIQUE</b>
+            <small>Temps suspendu · Pose et améliore tes tours à volonté ([P] ou [Espace] pour reprendre)</small>
+          </div>
+        {/if}
         {#if ui.active && ui.showLive && !ui.menu}<LiveStats />{/if}
         {#if ui.active && ui.hint && !ui.menu}<p class="tip" role="status">{ui.hint}</p>{/if}
         {#if ui.menu}<Menu />{/if}

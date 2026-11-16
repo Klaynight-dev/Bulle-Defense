@@ -69,6 +69,17 @@
   }
   const n = (v: number) => Math.round(v).toLocaleString('fr');
   const achDone = $derived.by(() => { void ui.menu; return Object.keys(profile.ach).length; });
+  let startWaveSel = $state(1);
+  const startWaveOptions = $derived.by(() => {
+    if (ui.modeSel !== 0) return [1];
+    const maxW = DIFFS[ui.diffSel].waves;
+    return [1, 15, 30, 45, 60].filter(w => w < maxW);
+  });
+  function extraCash(sw: number) {
+    let ex = 0;
+    for (let w = 1; w < sw; w++) ex += 100 + w + Math.min(500, 30 + w * 12);
+    return ex;
+  }
 </script>
 
 {#snippet sliders()}
@@ -160,14 +171,30 @@
     <div class="diffs modes">
       {#each MODES as md, j (md.k)}
         {@const rec = profile.best[recKey(ui.mapSel, ui.diffSel, j)]}
-        <button class="diff" class:on={j === ui.modeSel} title={md.desc} onclick={go(() => (ui.modeSel = j))}>
+        <button class="diff" class:on={j === ui.modeSel} title={md.desc} onclick={go(() => { ui.modeSel = j; startWaveSel = 1; })}>
           <b>{md.name}</b><small>{rec ? 'Record : ' + rec : '—'}{profile.medals[recKey(ui.mapSel, ui.diffSel, j)] ? ' · gagné' : ''}</small>
         </button>
       {/each}
     </div>
-    <p class="sub small">{MODES[ui.modeSel].desc}</p>
+    {#if startWaveOptions.length > 1}
+      <div class="diffs start-waves">
+        {#each startWaveOptions as w (w)}
+          <button class="diff chip" class:on={startWaveSel === w} onclick={go(() => (startWaveSel = w))}>
+            <b>Vague {w}</b>
+            <small>{w === 1 ? 'Départ standard' : `+${extraCash(w).toLocaleString('fr')} $`}</small>
+          </button>
+        {/each}
+      </div>
+    {/if}
+    <p class="sub small">
+      {#if startWaveSel > 1}
+        Départ anticipé à la <b>vague {startWaveSel}</b> : <b>+{extraCash(startWaveSel).toLocaleString('fr')} $</b> et jetons bonus pour bâtir immédiatement ta défense.
+      {:else}
+        {MODES[ui.modeSel].desc}
+      {/if}
+    </p>
     <div class="btnrow">
-      <button class="mbtn big g-green" onclick={go(() => { store.del('bd2-save'); newGame(ui.mapSel, ui.diffSel, ui.modeSel); })}>{@html ic('play')} Lancer la partie</button>
+      <button class="mbtn big g-green" onclick={go(() => { store.del('bd2-save'); newGame(ui.mapSel, ui.diffSel, ui.modeSel, 0, startWaveSel); })}>{@html ic('play')} Lancer la partie</button>
       <button class="mbtn" onclick={go(() => showMenu('main'))}>{@html ic('arrow-left')} Retour</button>
     </div>
 
@@ -318,7 +345,7 @@
           <h3>Progression</h3>
           <div class="cards">
             {#each [[n(profile.stats.pops), 'bulles éclatées', 'sparkles'], [n(profile.stats.blimps), 'dirigeables', 'ghost'], [n(profile.stats.bosses), 'boss vaincus', 'crown'],
-              [n(profile.stats.hydra), 'hydres', 'butterfly'], [n(profile.stats.towers), 'tours posées', 'grid'], [n(profile.stats.sold), 'tours vendues', 'card'],
+              [n(profile.stats.hydra), 'hydres', 'butterfly'], [n(profile.stats.cyber ?? 0), 'cyber-titans', 'zap'], [n(profile.stats.towers), 'tours posées', 'grid'], [n(profile.stats.sold), 'tours vendues', 'card'],
               [n(profile.stats.abilities), 'capacités lancées', 'star'], [n(profile.stats.golds), 'bulles dorées', 'piggy-bank'], [n(profile.stats.maxMoney) + ' $', 'argent maximum', 'piggy-bank'],
               [n(profile.wins), 'victoires', 'crown'], ['Rang ' + rk, n(profile.xp) + ' XP', 'star'], [achDone + ' / ' + ACHIEVEMENTS.length, 'succès', 'check']] as [v, l, i] (l)}
               <span>{@html ic(i)}<b>{v}</b><small>{l}</small></span>

@@ -193,6 +193,33 @@ button.on { outline: 3px solid var(--gold); outline-offset: -1px; }
 .sliders label { display: flex; gap: 10px; align-items: center; justify-content: space-between; min-width: 280px; }
 .sliders input { accent-color: #2fbf71; }
 
+/* ---------- Pause tactique & Nouveautés ---------- */
+.pause-badge {
+  position: absolute; top: 12px; left: 50%; transform: translateX(-50%);
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  background: rgba(15, 10, 5, 0.88); border: 2px solid var(--gold); border-radius: 8px;
+  padding: 6px 16px; color: #fff; z-index: 4; pointer-events: none;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.6); text-align: center;
+  animation: tip .3s ease-out;
+}
+.pause-badge b { font-family: var(--title); font-size: 15px; color: var(--gold); letter-spacing: 1px; }
+.pause-badge small { font-size: 11.5px; color: #e6dac3; }
+
+.hacked-badge {
+  display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 6px;
+  background: rgba(0, 240, 255, 0.18); border: 1px solid #00c4d8; color: #003a45; font-size: 11.5px;
+  margin: 2px 0;
+}
+.hacked-badge b { color: #004d5c; font-weight: bold; }
+.hacked-badge .ic { color: #0088a3; }
+
+.start-waves { display: flex; gap: 5px; flex-wrap: wrap; justify-content: center; margin: 4px 0; }
+.start-waves .diff.chip { min-width: 95px; padding: 2px 8px; }
+.start-waves .diff.chip b { font-size: 12px; }
+.start-waves .diff.chip small { font-size: 10px; }
+
+button.active-pause { box-shadow: 0 0 10px rgba(255, 216, 74, 0.8); }
+
 /* ---------- Écrans étroits : terrain au-dessus, panneau en dessous, la page défile ---------- */
 @media (max-width: 900px) {
   body { overflow: auto; }
