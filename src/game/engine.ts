@@ -18,7 +18,7 @@ export const store = {
   set(k: string, v: unknown) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* stockage indisponible */ } },
   del(k: string) { try { localStorage.removeItem(k); } catch { /* stockage indisponible */ } },
 };
-const STATS0: Stats2 = { pops: 0, blimps: 0, bosses: 0, hydra: 0, towers: 0, abilities: 0, sold: 0, golds: 0, waves: 0, maxMoney: 0, apocBest: 0,
+const STATS0: Stats2 = { pops: 0, blimps: 0, bosses: 0, hydra: 0, cyber: 0, towers: 0, abilities: 0, sold: 0, golds: 0, waves: 0, maxMoney: 0, apocBest: 0,
   t4types: [], mapsWon: [], winModes: [], winDiffs: [], perfect: false, combo: 0 };
 const META0 = () => ({ tokens: 0, lab: {}, mast: {}, quest: { day: 0, base: [], done: [] } }); // progression permanente d'un profil neuf
 export const profile: Profile = (() => {
@@ -163,15 +163,24 @@ function hint() {
     : S.wave >= 2 ? (touchUI ? 'Touche' : 'Clique') + " une de tes tours pour l'améliorer." : '';
 }
 
-export function newGame(mi: number, di: number, mode = 0, daily = 0) {
+export function newGame(mi: number, di: number, mode = 0, daily = 0, startWave = 1) {
   const m = MAPS[mi], MD = MODES[mode], D0 = DIFFS[di];
   const D = { ...D0, waves: daily ? DAILY_WAVES : D0.waves, lives: Math.floor(D0.lives * (1 + .04 * lab('vies'))), sell: D0.sell + .02 * lab('revente') };
-  S = { mi, di, mode, MD, m, D, money: MD.money ?? D.money + 50 * lab('depart'), lives: D.lives, wave: 0, enemies: [], towers: [], projs: [], fx: [], parts: [],
+  const actualStart = !daily && mode === 0 && startWave > 1 ? Math.min(startWave, D.waves) : 1;
+  let initMoney = MD.money ?? D.money + 50 * lab('depart');
+  if (actualStart > 1) {
+    let extra = 0;
+    for (let w = 1; w < actualStart; w++) extra += 100 + w + Math.min(500, 30 + w * 12);
+    initMoney += extra;
+    profile.tokens += Math.floor((actualStart - 1) / 10) * (di + 1);
+    profile.xp += Math.round((actualStart - 1) * 15 * [1, 1.25, 1.5, 2][di]);
+  }
+  S = { mi, di, mode, MD, m, D, money: initMoney, lives: D.lives, wave: actualStart - 1, enemies: [], towers: [], projs: [], fx: [], parts: [],
         floats: [], traps: [], timers: [], queue: [], wt: 0, clock: 0, running: false, speed: 1, auto: false, paused: false, over: false,
         freeplay: MD.k === 'apoc', cashF: 0, pops: 0, flash: 0, cmdT: 0, autoT: 0, banner: null, bg: buildBg(m), aim: null, leaked: 0,
         xp0: profile.xp, daily, perks: [], pick: null, tok0: profile.tokens };
   calcB();
-  active = true; ui.active = true; selected = null; ui.placing = null; ui.boss = null; combo = 0; shake = 0;
+  active = true; ui.active = true; selected = null; ui.placing = null; ui.boss = null; ui.paused = false; combo = 0; shake = 0;
   music(['level1', 'level2', 'level3'][mi % 3]);
   sync(); ui.shop++; ui.waveRev++; touch(); hideMenu();
 }
@@ -207,10 +216,10 @@ export function loadGame() {
 // ---------- Effets ----------
 function fx(o: Partial<Fx> & { k: FxKind; t: number }) {
   if (quiet) return;
-  if (S.fx.length > 220 && (o.k === 'pop' || o.k === 'spark' || o.k === 'splat')) return; // en pleine mêlée, les petits effets ne se voient plus
+  if (S.fx.length > (fps < 45 ? 120 : 220) && (o.k === 'pop' || o.k === 'spark' || o.k === 'splat')) return; // en pleine mêlée, les petits effets ne se voient plus
   S.fx.push({ x: 0, y: 0, r: 0, c: '#fff', fill: '', x2: 0, y2: 0, x0: 0, y0: 0, x1: 0, y1: 0, pts: [], T: o.t, ...o });
 }
-const floatTxt = (x: number, y: number, txt: string, c: string, t = 1.2, big = false) => { if (OPT.floats && !quiet) S.floats.push({ x, y, txt, c, t, big }); };
+const floatTxt = (x: number, y: number, txt: string, c: string, t = 1.2, big = false) => { if (OPT.floats && !quiet && (big || S.floats.length < 35)) S.floats.push({ x, y, txt, c, t, big }); };
 // Tremblement de l'écran (gros éclatements, boss, fuites), coupé en mode calme.
 let shake = 0;
 const kick = (v: number) => { if (!OPT.calm) shake = Math.max(shake, v); };
@@ -254,6 +263,22 @@ function hit(e: Enemy, dmg: number, kind: Kind | undefined, src: Tower | null, b
     if (BT[e.t].immune.includes(kind)) break;
     const d = Math.min(dmg, e.hp); e.hp -= d; dmg -= d;
     if (src) { src.dealt += d; src.dacc += d; }
+    if (BT[e.t].boss === 4 && e.alive && e.maxHp > 0) {
+      const pctHp = e.hp / e.maxHp;
+      const th = pctHp <= .25 ? 3 : pctHp <= .5 ? 2 : pctHp <= .75 ? 1 : 0;
+      if (th > e.phase) {
+        e.phase = th;
+        fx({ k: 'ring', x: e.x, y: e.y, r: 280, t: .7, c: '#ff3366', fill: 'rgba(255,50,100,.25)' });
+        floatTxt(e.x, e.y - 35, th === 3 ? 'SURCHARGE CRITIQUE !' : 'RIPOSTE IEM !', '#ff3366', 1.8, true);
+        play('bigboom', .8); kick(12);
+        for (const t of S.towers) {
+          if ((t.x - e.x) ** 2 + (t.y - e.y) ** 2 <= (260 + 20) ** 2) {
+            const hasShield = S.towers.some(r => r.type === 'radar' && r.decamo && (r.x - t.x) ** 2 + (r.y - t.y) ** 2 <= r.range ** 2);
+            if (!hasShield) { t.disabledT = 2.5; fx({ k: 'spark', x: t.x, y: t.y, t: .3 }); }
+          }
+        }
+      }
+    }
     if (e.hp > 0) break;
     popEnemy(e, src);
   }
@@ -268,13 +293,19 @@ function popEnemy(e: Enemy, src: Tower | null) {
     if (MAST.includes(n)) { toast(`Maîtrise ${mastLvl(n)} : ${src.name}`, '+3 % de cadence pour ce type de tour, définitivement', 'arrow-up'); play('win', .7); }
   }
   const n = B.blimp ? 30 : 5;
-  for (let i = 0; i < n && S.parts.length < (OPT.parts && !quiet ? 350 : 0); i++) {
+  const maxParts = OPT.parts && !quiet ? (fps < 45 ? 120 : 350) : 0;
+  for (let i = 0; i < n && S.parts.length < maxParts; i++) {
     const a = Math.random() * TAU, v = 50 + Math.random() * (B.blimp ? 200 : 90);
     S.parts.push({ x: e.x, y: e.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, t: .35 + Math.random() * .2, c: t2col(e.t) });
   }
   fx({ k: 'pop', x: e.x, y: e.y, t: .12, r: B.r });
   if (B.gold) { const v = 50 + S.wave * 2; if (!S.MD.noCash) { S.money += v; cashAcc += v; } profile.stats.golds++; floatTxt(e.x, e.y - 20, '+' + v + ' $', '#ffe066', 1.4); play('coin'); }
-  if (B.boss) { profile.stats.bosses++; if (B.boss === 3) profile.stats.hydra++; S.banner = { txt: B.n + ' vaincu !', t: 2.5 }; S.flash = -.5; kick(16); }
+  if (B.boss) {
+    profile.stats.bosses++;
+    if (B.boss === 3) profile.stats.hydra++;
+    if (B.boss === 4) profile.stats.cyber = (profile.stats.cyber ?? 0) + 1;
+    S.banner = { txt: B.n + ' vaincu !', t: 2.5 }; S.flash = -.5; kick(16);
+  }
   else if (B.blimp) { profile.stats.blimps++; kick(3 + 3 * B.blimp); }
   if (B.blimp) { play('bigboom', .8, .1); fx({ k: 'boom', x: e.x, y: e.y, r: B.r * 1.6, t: .6 }); } else if (e.t === 'ceramic') play('bigpop', .6, .06); else popSound();
   if (!B.kids.length) { e.alive = false; return; }
@@ -426,6 +457,14 @@ function towerShot(t: Tower, ang: number, extra: Partial<ShotOpts> = {}) {
 }
 
 function towerAct(t: Tower, dt: number) {
+  if (t.disabledT && t.disabledT > 0) {
+    t.disabledT -= dt;
+    if (t.disabledT <= 0) {
+      t.disabledT = 0;
+      floatTxt(t.x, t.y - 15, 'RÉACTIVÉE', '#7ad84a', 1.1);
+    }
+    return;
+  }
   if (t.boostT > 0) t.boostT -= dt;
   if (t.beamT && t.beamT > 0) t.beamT -= dt;
   if (t.ab && t.abCd > 0) t.abCd -= dt;
@@ -737,6 +776,7 @@ function useAbility(t: Tower) {
 // ---------- Vagues ----------
 export function startWave() {
   if (!active || S.running || S.over) return;
+  if (S.paused) { S.paused = false; ui.paused = false; }
   S.wave++; S.queue = buildQueue(S.wave, S.m.P.length); S.wt = 0; S.running = true;
   S.banner = { txt: isBossWave(S.wave) ? 'Vague ' + S.wave + ' — BOSS !' : 'Vague ' + S.wave, t: isBossWave(S.wave) ? 2.6 : 1.6 };
   play(isBossWave(S.wave) ? 'bigboom' : 'wave'); sync(); ui.waveRev++;
@@ -829,7 +869,22 @@ export function continueFreeplay() { S.over = false; S.freeplay = true; hideMenu
 export const restart = () => { store.del('bd2-save'); newGame(S.mi, S.di, S.mode, S.daily); };
 export function playDaily() { const d = dailyOf(today()); store.del('bd2-save'); newGame(d.mi, d.di, d.mode, today()); }
 export function quitToMenu() { if (active && !S.over) saveGame(); active = false; ui.active = false; selected = null; ui.placing = null; showMenu('main'); }
-export function cycleSpeed() { if (!active) return; S.speed = S.speed % 3 + 1; play('click'); sync(); }
+export function cycleSpeed() {
+  if (!active) return;
+  const speeds = [1, 2, 3, 5];
+  const idx = speeds.indexOf(S.speed);
+  S.speed = speeds[(idx + 1) % speeds.length];
+  play('click');
+  sync();
+}
+export function toggleTacticalPause() {
+  if (!active || S.over) return;
+  if (ui.menu === 'pause') { hideMenu(); return; }
+  S.paused = !S.paused;
+  ui.paused = S.paused;
+  play('click');
+  sync();
+}
 export function toggleAuto() { if (!active) return; S.auto = !S.auto; play('click'); if (S.auto && !S.running) startWave(); sync(); }
 
 // ---------- Boss ----------
@@ -852,6 +907,23 @@ function bossAct(e: Enemy, dt: number): number {
     e.bossT = 0;
     for (let i = 1; i <= 2; i++) spawn(soft('d1'), e.p, e.d - 40 - i * 20);
     fx({ k: 'ring', x: e.x, y: e.y, r: 90, t: .5, c: '#ff4040' });
+  }
+  if (B.boss === 4 && e.bossT > 6.5) {
+    e.bossT = 0;
+    fx({ k: 'ring', x: e.x, y: e.y, r: 240, t: .6, c: '#00f0ff', fill: 'rgba(0,240,255,.2)' });
+    play('zap', .7);
+    floatTxt(e.x, e.y - 30, 'IMPULSION IEM !', '#00f0ff', 1.5, true);
+    for (const t of S.towers) {
+      if ((t.x - e.x) ** 2 + (t.y - e.y) ** 2 <= (240 + 20) ** 2) {
+        const isShielded = S.towers.some(r => r.type === 'radar' && r.decamo && (r.x - t.x) ** 2 + (r.y - t.y) ** 2 <= r.range ** 2);
+        if (isShielded) {
+          floatTxt(t.x, t.y - 18, 'PARE-FEU !', '#7ad84a', 1.2);
+        } else {
+          t.disabledT = 3.5;
+          fx({ k: 'spark', x: t.x, y: t.y, t: .4 });
+        }
+      }
+    }
   }
   return 1;
 }
@@ -1299,28 +1371,38 @@ function drawFx(g: CanvasRenderingContext2D) {
 // ---------- Menus ----------
 export function showMenu(kind: MenuKind) {
   ui.menu = kind;
-  if (active) S.paused = true;
-  if (kind === 'main') { music('title'); active = false; ui.active = false; selected = null; ui.placing = null; ui.boss = null; }
+  if (active) { S.paused = true; ui.paused = true; }
+  if (kind === 'main') { music('title'); active = false; ui.active = false; selected = null; ui.placing = null; ui.boss = null; ui.paused = false; }
 }
 // Tant qu'un bonus de vague attend d'être choisi, fermer un menu ramène au choix.
-export function hideMenu() { ui.menu = active && S.pick ? 'perk' : null; if (active) S.paused = !!ui.menu; }
+export function hideMenu() { ui.menu = active && S.pick ? 'perk' : null; if (active) { S.paused = !!ui.menu; ui.paused = S.paused; } }
 export const openPause = () => { if (active && !S.over) showMenu('pause'); };
 
 // ---------- Entrées et boucle ----------
 function canvasPos(ev: MouseEvent) { const r = cv.getBoundingClientRect(); return { x: (ev.clientX - r.left) * W / r.width, y: (ev.clientY - r.top) * H / r.height }; }
 function onKey(e: KeyboardEvent) {
   if ((e.target as HTMLElement).tagName === 'INPUT' || !active) return;
-  if (e.key === 'Escape' || e.key === 'p' || e.key === 'P') {
+  if (e.key === 'p' || e.key === 'P') {
+    if (S.over || ui.menu) return;
+    e.preventDefault();
+    toggleTacticalPause();
+    return;
+  }
+  if (e.key === 'Escape') {
     if (S.over) return;
     if (ui.menu) hideMenu();
-    else if (e.key === 'Escape' && (ui.placing || selected || S.aim)) { ui.placing = null; selected = null; S.aim = null; touch(); }
+    else if (ui.placing || selected || S.aim) { ui.placing = null; selected = null; S.aim = null; touch(); }
     else showMenu('pause');
     return;
   }
   if (ui.menu === 'perk') return choosePerk(+e.key - 1);
   if (ui.menu || S.over) return;
   if (e.code === 'F2') { e.preventDefault(); toggleLive(); return; }
-  if (e.key === ' ') { e.preventDefault(); if (!S.running) startWave(); else cycleSpeed(); return; }
+  if (e.key === ' ') {
+    e.preventDefault();
+    if (S.paused) { S.paused = false; ui.paused = false; play('click'); sync(); return; }
+    if (!S.running) startWave(); else cycleSpeed(); return;
+  }
   const ai = ABKEYS.indexOf(e.code);
   if (ai >= 0) { const g = abilityGroups()[ai]; if (g) useAbilityGroup(g.k); return; }
   if (e.key === ',' || e.key === '?') return buyUpgrade(selected, 0);
@@ -1364,6 +1446,32 @@ export function attach(canvas: HTMLCanvasElement) {
   cv.addEventListener('pointerleave', ev => { if (ev.pointerType !== 'touch') mouse.in = false; }); // au doigt, l'aperçu reste après la touche
   cv.addEventListener('contextmenu', ev => { ev.preventDefault(); ui.placing = null; selected = null; if (active) S.aim = null; touch(); });
   cv.addEventListener('click', ev => { if (active && !S.over && !ui.menu) { const p = canvasPos(ev); clickBoard(p.x, p.y, ev.shiftKey); } });
+
+  let bgWorker: Worker | null = null;
+  try {
+    const b = new Blob([`let t=null;self.onmessage=e=>{if(e.data==='start'){if(!t)t=setInterval(()=>self.postMessage('t'),33);}else if(t){clearInterval(t);t=null;}};`], { type: 'application/javascript' });
+    bgWorker = new Worker(URL.createObjectURL(b));
+    bgWorker.onmessage = () => {
+      if (typeof document !== 'undefined' && document.hidden && !OPT.autopause && active && !S.paused && !S.over) {
+        for (let i = 0; i < S.speed && !S.over; i++) update(1 / 30);
+      }
+    };
+  } catch { /* sans worker */ }
+
+  const onVisibility = () => {
+    if (typeof document === 'undefined') return;
+    if (document.hidden) {
+      if (OPT.autopause && active && !S.over && !ui.menu && !ui.turbo) {
+        showMenu('pause');
+      } else if (!OPT.autopause && active && !S.paused && !S.over) {
+        bgWorker?.postMessage('start');
+      }
+    } else {
+      bgWorker?.postMessage('stop');
+      last = performance.now();
+    }
+  };
+  document.addEventListener('visibilitychange', onVisibility);
   addEventListener('blur', () => { if (OPT.autopause && active && !S.over && !ui.menu && !ui.turbo) showMenu('pause'); });
   addEventListener('keydown', onKey);
   addEventListener('keydown', onKonami);

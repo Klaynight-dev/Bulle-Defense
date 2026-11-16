@@ -81,6 +81,13 @@ export function blimpSprite(t: string) {
   for (const x of [-a * .45, 0, a * .45]) g.fillRect(x - 3, -b, 6, b * 2);
   if (B.blimp >= 2) { g.fillStyle = 'rgba(0,0,0,.35)'; g.fillRect(-a, -3, a * 2, 6); }
   if (B.boss === 2) { g.strokeStyle = '#eaffff'; g.lineWidth = 3; g.beginPath(); g.moveTo(-a * .6, -b * .6); g.lineTo(-a * .2, 0); g.lineTo(-a * .4, 0); g.lineTo(0, b * .6); g.stroke(); }
+  if (B.boss === 4) {
+    g.strokeStyle = '#00f0ff'; g.lineWidth = 2.5; g.beginPath();
+    g.moveTo(-a * .6, -b * .4); g.lineTo(-a * .1, -b * .4); g.lineTo(a * .2, 0); g.lineTo(a * .5, 0);
+    g.moveTo(-a * .6, b * .4); g.lineTo(-a * .1, b * .4); g.lineTo(a * .2, 0);
+    g.stroke();
+    g.fillStyle = '#00f0ff'; g.beginPath(); g.arc(0, 0, 7, 0, TAU); g.fill();
+  }
   g.restore();
   g.fillStyle = B.dark; g.beginPath(); g.roundRect(-a * .25, -b * .28, a * .5, b * .56, 5); g.fill();
   g.fillStyle = '#ffe9a8'; for (const x of [-a * .15, 0, a * .15]) { g.beginPath(); g.arc(x, 0, 2.2, 0, TAU); g.fill(); }
@@ -298,6 +305,13 @@ export function drawTower(g: CanvasRenderingContext2D, t: Tower, x: number, y: n
     if (t.type === 'mine') for (let i = 0; i <= Math.min(5, t.up[0] + t.up[1]); i++) spr(g, 273, x - 14 + i * 6, y + 12 - (i % 2) * 4, 0, .5);
   }
   if (t.up[0] || t.up[1]) g.drawImage(pips(t.up), x - 34, y + 20);
+  if (t.disabledT && t.disabledT > 0) {
+    g.strokeStyle = '#00f0ff'; g.lineWidth = 2.5;
+    g.beginPath(); g.arc(x, y, 26 + Math.sin(tm * 8) * 3, 0, TAU); g.stroke();
+    g.fillStyle = 'rgba(0,240,255,.18)'; g.fill();
+    g.fillStyle = '#00f0ff'; g.font = 'bold 13px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText('⚡', x, y - 22);
+  }
 }
 // Pastilles d'amélioration pré-rendues : 1 drawImage au lieu de 20 tracés par tour et par image.
 // Cases vides = niveaux encore achetables ; une voie bloquée par l'autre (> 2) n'affiche que 2 cases.

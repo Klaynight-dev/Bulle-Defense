@@ -57,6 +57,7 @@ const BT_SRC: Record<string, BubbleSrc> = {
   boss1:   { n: 'Colosse',    c: '#7a4fd0', s: .22, r: 56, hp: 4500,  kids: ['d2', 'd2'], blimp: 4, boss: 1, dark: '#3f2380', light: '#c2a6ff' },
   boss2:   { n: 'Tempête',    c: '#2fb6c9', s: .3,  r: 56, hp: 15000, kids: ['d3', 'd3'], blimp: 4, boss: 2, dark: '#13606b', light: '#9cf0fb' },
   boss3:   { n: 'Hydre',      c: '#4a4a52', s: .2,  r: 62, hp: 30000, kids: ['boss1', 'boss1'], blimp: 4, boss: 3, dark: '#1d1d22', light: '#9a9aa6' },
+  boss4:   { n: 'Cyber-Titan', c: '#00f0ff', s: .24, r: 60, hp: 48000, kids: ['boss2', 'd3'], blimp: 5, boss: 4, dark: '#005566', light: '#99f8ff' },
 };
 export const BT = {} as Record<string, BubbleType>;
 for (const [k, b] of Object.entries(BT_SRC))
@@ -68,6 +69,7 @@ export const BOSS_TEXT: Record<number, string> = {
   1: 'Fait apparaître des céramiques en avançant.',
   2: "Se protège d'un bouclier et accélère par moments.",
   3: 'Libère des dirigeables, puis se divise en deux Colosses.',
+  4: 'Riposte aux tirs et lance des impulsions IEM qui piratent vos tours.',
 };
 
 // Régénération : remonte d'un cran toutes les 3 s, sans dépasser le type d'origine.
@@ -210,7 +212,7 @@ export const TOWERS: Record<string, TowerDef> = {
     base: { range: 130, mode: 'support' },
     paths: [
       [['Antennes', 300, '+40 portée de soutien', t => { t.range += 40; }],
-       ['Brouilleur', 1500, 'Retire le camouflage des bulles à portée', t => { t.decamo = true; }],
+       ['Brouilleur', 1500, 'Retire le camouflage et protège les tours proches du piratage IEM', t => { t.decamo = true; }],
        ['Ciblage avancé', 2000, 'Tours à portée : cadence +20 %', t => { t.bRate = .83; }],
        ['Commandement', 5000, 'Capacité : toutes les tours tirent 2x plus vite 10 s', t => { t.ab = 'commandement'; }]],
       [['Munitions perçantes', 500, 'Tours à portée : +1 perforation', t => { t.bPierce = 1; }],
@@ -677,7 +679,8 @@ const UNLOCK: [string, number][] = [['red', 1], ['blue', 2], ['green', 5], ['yel
   ['purple', 30], ['zebra', 22], ['lead', 24], ['ghost', 34], ['rainbow', 27], ['ceramic', 32], ['d1', 40], ['d2', 60], ['d3', 80]];
 const budget = (n: number) => 10 * n + .55 * n * n + (n > 40 ? 1500 * (1.1 ** (n - 40) - 1) : 0);
 export const BOSS_WAVES: Record<number, [string, number][]> = {
-  25: [['boss1', 1]], 40: [['d1', 1]], 50: [['boss2', 1]], 60: [['d2', 1]], 75: [['boss3', 1]], 80: [['d3', 1]], 100: [['boss3', 1], ['boss2', 1]],
+  25: [['boss1', 1]], 40: [['d1', 1]], 50: [['boss2', 1]], 60: [['d2', 1]], 75: [['boss3', 1]], 80: [['d3', 1]],
+  90: [['boss4', 1]], 100: [['boss3', 1], ['boss4', 1]], 120: [['boss4', 2]],
 };
 export const isBossWave = (n: number) => (BOSS_WAVES[n] ?? []).some(([t]) => BT[t].boss > 0);
 
@@ -685,17 +688,34 @@ export function waveGroups(n: number): Group[] {
   const avail = UNLOCK.filter(u => u[1] <= n).map(u => u[0]);
   let B = budget(n);
   const G: Group[] = [];
-  const boss = BOSS_WAVES[n] ?? (n > 100 && n % 25 === 0 ? [['boss3', Math.floor(n / 50)]] as [string, number][] : null);
+  const boss = BOSS_WAVES[n] ?? (n > 100 && n % 25 === 0 ? [[n % 50 === 0 ? 'boss4' : 'boss3', Math.floor(n / 50)]] as [string, number][] : null);
   if (boss) { for (const [t, c] of boss) G.push({ t, c }); B *= BT[boss[0][0]].boss ? .35 : .5; }
   const ti = Math.max(0, avail.findLastIndex(t => BT[t].rbe * 10 <= B));
   const mix: [string, number][] = [[avail[ti], .45], [avail[Math.max(0, ti - 1)], .3], [avail[Math.max(0, ti - 3)], .25]];
   mix.forEach(([t, f], i) => {
-    const c = Math.max(1, Math.round(B * f / BT[t].rbe));
-    const camo = n >= 20 && !BT[t].blimp && ((i === 1 && n % 2 === 0) || (i === 0 && n >= 45 && n % 3 === 0));
-    const rg = n >= 25 && !BT[t].blimp && t !== 'lead' && ((i === 2 && n % 3 !== 0) || (i === 0 && n >= 50 && n % 2 === 1));
-    const fort = n >= 55 && (t === 'ceramic' || t === 'lead' || BT[t].blimp > 0) && n % 2 === 0;
-    const same = G.find(g => g.t === t && g.camo === camo && g.rg === rg && g.fort === fort);
-    if (same) same.c += c; else G.push({ t, c, camo, rg, fort });
+    let rawC = Math.max(1, Math.round(B * f / BT[t].rbe));
+    let enemyType = t;
+    let fort = n >= 55 && (enemyType === 'ceramic' || enemyType === 'lead' || BT[enemyType].blimp > 0) && n % 2 === 0;
+
+    // Compactage haute vague pour préserver les perfs (iGPU/CPU sans saturation d'entités)
+    if (n > 70 && rawC > 100 && !BT[enemyType].boss) {
+      if (enemyType === 'ceramic') {
+        enemyType = 'd1';
+        rawC = Math.max(3, Math.round(rawC * 104 / BT.d1.rbe));
+      } else if (!BT[enemyType].blimp) {
+        enemyType = 'ceramic';
+        fort = true;
+        rawC = Math.max(6, Math.min(80, Math.round(rawC / 4)));
+      } else {
+        rawC = Math.min(rawC, 70);
+        fort = true;
+      }
+    }
+
+    const camo = n >= 20 && !BT[enemyType].blimp && ((i === 1 && n % 2 === 0) || (i === 0 && n >= 45 && n % 3 === 0));
+    const rg = n >= 25 && !BT[enemyType].blimp && enemyType !== 'lead' && ((i === 2 && n % 3 !== 0) || (i === 0 && n >= 50 && n % 2 === 1));
+    const same = G.find(g => g.t === enemyType && g.camo === camo && g.rg === rg && g.fort === fort);
+    if (same) same.c += rawC; else G.push({ t: enemyType, c: rawC, camo, rg, fort });
   });
   if (n % 10 === 5) G.push({ t: 'gold', c: 1 + Math.floor(n / 30) }); // bulle dorée bonus
   return G;
@@ -726,6 +746,7 @@ export const ACHIEVEMENTS: Achievement[] = [
   { id: 'blimp100', n: 'Fléau des airs', d: 'Abattre 100 dirigeables', icon: 'star', test: s => s.blimps >= 100 },
   { id: 'boss1', n: 'Tueur de géants', d: 'Vaincre un boss', icon: 'crown', test: s => s.bosses >= 1 },
   { id: 'hydra', n: "L'Hydre est tombée", d: "Vaincre l'Hydre", icon: 'crown', test: s => s.hydra >= 1 },
+  { id: 'cyber', n: 'Pare-feu brisé', d: 'Vaincre le Cyber-Titan', icon: 'zap', test: s => (s.cyber ?? 0) >= 1 },
   { id: 'win0', n: 'Premiers pas', d: 'Gagner une partie en Facile', icon: 'check', test: s => s.winDiffs.includes(0) },
   { id: 'win1', n: 'Stratège', d: 'Gagner une partie en Moyen', icon: 'check', test: s => s.winDiffs.includes(1) },
   { id: 'win2', n: 'Général', d: 'Gagner une partie en Difficile', icon: 'check', test: s => s.winDiffs.includes(2) },

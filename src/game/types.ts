@@ -33,6 +33,7 @@ export interface Tower extends Stats {
   pa: number; px: number; py: number; hd: number; spin: number;
   spots?: Spot[]; spotsR?: number; tx?: number; ty?: number;
   heat?: number; lastT?: number; beams?: Pt[]; beamT?: number; droneList?: Drone[]; bank?: number;
+  disabledT?: number;
 }
 export type Upgrade = [string, number, string, (t: Tower) => void];
 export type Terrain = 'herbe' | 'terre' | 'roche' | 'sable' | 'eau';
@@ -103,7 +104,7 @@ export interface Bonus { rate: number; range: number; pierce: number; cash: numb
 export type QuestKey = 'pops' | 'blimps' | 'bosses' | 'abilities' | 'golds' | 'towers' | 'waves' | 'wins';
 
 export interface Stats2 {
-  pops: number; blimps: number; bosses: number; hydra: number; towers: number; abilities: number; sold: number; golds: number; waves: number;
+  pops: number; blimps: number; bosses: number; hydra: number; cyber?: number; towers: number; abilities: number; sold: number; golds: number; waves: number;
   maxMoney: number; apocBest: number; t4types: string[]; mapsWon: number[]; winModes: string[]; winDiffs: number[]; perfect: boolean; combo: number;
 }
 export interface Profile {
