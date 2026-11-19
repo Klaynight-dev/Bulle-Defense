@@ -5,6 +5,7 @@
     aimMortar,
     buyUpgrade,
     cyclePrio,
+    disconnectTower,
     eCamo,
     eDmg,
     eKind,
@@ -17,9 +18,13 @@
     sel,
     sell,
     sellValue,
+    toggleWireTool,
+    towerLinksCount,
     upState,
     withdraw,
   } from "../game/engine";
+  import { RES_BUILDING, RES_META, TOWER_RES_REQ } from "../game/resources";
+  import type { ResKind } from "../game/types";
   import { ic } from "../game/icons";
   import { ui } from "../game/ui.svelte";
 
@@ -27,11 +32,19 @@
   const v = $derived.by(() => {
     void ui.sel;
     void ui.money;
+    void ui.tick;
     const t = sel(),
       g = game();
     if (!t || !g) return null;
-    const stats =
-      t.mode === "income"
+    const rb = RES_BUILDING[t.type];
+    const stats = rb
+      ? [
+          rb.mwOut ? `+${Math.round(rb.mwOut * (t.resProdMul ?? 1))} MW` : "",
+          rb.outKind && rb.outRate ? `+${(rb.outRate * (t.resProdMul ?? 1)).toFixed(1)}/s ${RES_META[rb.outKind].label}` : "",
+          rb.batCap ? `Capacité : ${Math.round(rb.batCap * (t.resCapMul ?? 1))} MW·s` : "",
+          rb.aura ? `Aura : ${Math.round(rb.aura * (t.resRangeMul ?? 1))} px` : "",
+        ].filter(Boolean).join(" · ") || "Bâtiment logistique"
+      : t.mode === "income"
         ? `Rapporte ${t.income} $ par vague${t.heal ? ` et ${t.heal} vies` : ""}`
         : t.mode === "bank"
           ? `Coffre : ${Math.floor(t.bank ?? 0)} / ${t.cap} $ · +${t.income} $ par vague · intérêts ${Math.round(t.interest * 100)} %`
@@ -52,7 +65,8 @@
       };
     });
     const prio =
-      ![
+      !rb &&
+      (![
         "income",
         "support",
         "plane",
@@ -63,18 +77,37 @@
         "push",
         "bank",
       ].includes(t.mode) ||
-      (t.mode === "plane" && t.missiles);
+      (t.mode === "plane" && t.missiles));
     const owned = [0, 1].map((p) =>
       TOWERS[t.type].paths[p]
         .slice(0, t.up[p])
         .map((u) => ({ name: u[0], desc: u[2] })),
     );
+    const resBars: { k: ResKind; label: string; cur: number; max: number; color: string }[] = [];
+    if (ui.resMode && t.resBuf) {
+      const req = TOWER_RES_REQ[t.type];
+      if (req) {
+        for (const [k, sp] of Object.entries(req.need)) {
+          if (!sp) continue;
+          const rk = k as ResKind;
+          resBars.push({ k: rk, label: `${RES_META[rk].short} ${RES_META[rk].label}`, cur: t.resBuf[rk] ?? 0, max: sp.max, color: RES_META[rk].color });
+        }
+      } else if (rb) {
+        const capM = t.resCapMul ?? 1;
+        if (rb.inKind) resBars.push({ k: rb.inKind, label: `${RES_META[rb.inKind].short} Entrée (${RES_META[rb.inKind].label})`, cur: t.resBuf[rb.inKind] ?? 0, max: (rb.maxBuf ?? 50) * capM, color: RES_META[rb.inKind].color });
+        if (rb.outKind && rb.outKind !== "energy") resBars.push({ k: rb.outKind, label: `${RES_META[rb.outKind].short} Stock (${RES_META[rb.outKind].label})`, cur: t.resBuf[rb.outKind] ?? 0, max: (rb.maxBuf ?? 50) * capM, color: RES_META[rb.outKind].color });
+      }
+    }
     return {
       t,
+      rb,
       stats,
       ups,
       owned,
       prio,
+      resBars,
+      runwayOk: t.type === "avion" ? !!t.resRunway : true,
+      links: ui.resMode ? towerLinksCount(t) : 0,
       sell: g.MD.noSell ? null : sellValue(t),
     };
   });
@@ -97,7 +130,21 @@
       </div>
     {/if}
     <div class="st">{v.stats}</div>
-    {#if ui.showStats && !["income", "support", "bank"].includes(v.t.mode)}
+    {#if ui.resMode && (v.resBars.length || !v.runwayOk)}
+      <div class="res-bars">
+        {#if !v.runwayOk}
+          <div class="res-warn">🛫 Piste de décollage requise à portée (190 px)</div>
+        {/if}
+        {#each v.resBars as b (b.k)}
+          <div class="res-bar">
+            <span>{b.label}</span>
+            <b>{Math.floor(b.cur)} / {Math.round(b.max)}</b>
+            <i style="width:{Math.min(100, (b.cur / b.max) * 100)}%;background:{b.color}"></i>
+          </div>
+        {/each}
+      </div>
+    {/if}
+    {#if ui.showStats && !v.rb && !["income", "support", "bank"].includes(v.t.mode)}
       <div class="sx">
         <span
           ><b>{v.t.dps >= 10 ? Math.round(v.t.dps) : v.t.dps.toFixed(1)}</b
@@ -164,6 +211,12 @@
         >{/if}
       {#if v.prio}<button onclick={() => cyclePrio(v.t)}
           >{@html ic("filter")} {PRIO[v.t.prio]}</button
+        >{/if}
+      {#if ui.resMode}<button onclick={() => toggleWireTool(v.t.id)}
+          >{@html ic("zap")} Relier</button
+        >{/if}
+      {#if v.links > 0}<button onclick={() => disconnectTower(v.t)}
+          >Couper ({v.links})</button
         >{/if}
       {#if v.sell !== null}<button class="g-red" onclick={() => sell(v.t)}
           >{@html ic("card")} Vendre {v.sell} $</button

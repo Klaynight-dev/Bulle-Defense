@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ui } from '../game/ui.svelte';
   import { ic } from '../game/icons';
+  import { toggleOverclock } from '../game/engine';
 </script>
 
 <div class="hud">
@@ -9,3 +10,15 @@
   {#if ui.dps && ui.showDps}<div class="d" title="Dégâts par seconde de toutes tes tours">{ui.dps} dgt/s</div>{/if}
   <div class="w">{@html ic('star')}Vague {ui.wave}{ui.freeplay ? '' : ' / ' + ui.waves}</div>
 </div>
+{#if ui.resMode}
+  <div class="res-hud">
+    <span class:warn={ui.resGrid.eff < 0.99} title="Production / Demande électrique (MW)">
+      ⚡ <b>{ui.resGrid.mwProd}</b> / {ui.resGrid.mwUse} MW
+      {#if ui.resGrid.eff < 0.99}({Math.round(ui.resGrid.eff * 100)}%){/if}
+    </span>
+    <span title="Batterie de secours">🔋 <b>{ui.resGrid.bat}</b>/{ui.resGrid.batMax}</span>
+    <button class:on={ui.resGrid.overclock} onclick={toggleOverclock} title="Surcharge : +28 % cadence sur les tours électriques, +50 % conso MW">
+      Surcharge {ui.resGrid.overclock ? 'ON' : 'OFF'}
+    </button>
+  </div>
+{/if}

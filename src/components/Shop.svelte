@@ -5,13 +5,16 @@
   import { ui } from '../game/ui.svelte';
   import { towerIcon } from '../lib/actions';
 
-  let cat = $state<'all' | 'tir' | 'zone' | 'soutien'>('all');
+  let cat = $state<'all' | 'tir' | 'zone' | 'soutien' | 'logistique'>('all');
   const items = $derived.by(() => {
     void ui.shop;
     return TOWER_KEYS.map((k, i) => ({ k, i, T: TOWERS[k], ok: towerOk(k), banned: towerBanned(k), price: priceOf(TOWERS[k].cost) }))
-      .filter(x => cat === 'all' || x.T.cat === cat);
+      .filter(x => (ui.resMode || x.T.cat !== 'logistique') && (cat === 'all' || x.T.cat === cat));
   });
-  const tabs: ['all' | 'tir' | 'zone' | 'soutien', string][] = [['all', 'Toutes'], ...CATS];
+  const tabs = $derived.by(() => {
+    const base: ['all' | 'tir' | 'zone' | 'soutien' | 'logistique', string][] = [['all', 'Toutes'], ...CATS];
+    return ui.resMode ? base : base.filter(t => t[0] !== 'logistique');
+  });
 </script>
 
 <div class="tabs">
@@ -56,3 +59,9 @@
     ><span>{@html ic(T.icon)} {T.short}</span><b>{priceOf(T.cost)} $</b></button>
   {/each}
 </div>
+{#if ui.resMode}
+  <button class="wire-btn" class:on={ui.placing === 'wire'} onclick={() => selectPlace('wire')}
+    onmouseenter={() => (ui.hover = 'wire')} onmouseleave={() => (ui.hover = null)}>
+    {@html ic('zap')} {ui.wiring ? 'Tirage câble actif (Clic droit = annuler)' : 'Tirer un câble / conduit'}
+  </button>
+{/if}
