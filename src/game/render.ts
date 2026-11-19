@@ -256,7 +256,18 @@ const topCache: Record<string, HTMLCanvasElement> = {};
 function drawTop(g: G, type: string, x: number, y: number, ang: number, s: number) {
   let c = topCache[type];
   if (!c) { c = topCache[type] = mkCanvas(64, 64); const q = ctx2d(c); q.translate(32, 32); q.lineJoin = 'round'; q.lineCap = 'round'; TOP[type](q); }
-  g.save(); g.translate(x, y); if (ang) g.rotate(ang); g.drawImage(c, -32 * s, -32 * s, 64 * s, 64 * s); g.restore();
+  const d = 64 * s, h = 32 * s;
+  if (!ang) { g.drawImage(c, x - h, y - h, d, d); return; }
+  g.save(); g.translate(x, y); g.rotate(ang); g.drawImage(c, -h, -h, d, d); g.restore();
+}
+let teslaGlow: HTMLCanvasElement | null = null;
+function getTeslaGlow() {
+  if (teslaGlow) return teslaGlow;
+  const c = teslaGlow = mkCanvas(28, 28), g = ctx2d(c);
+  const gl = g.createRadialGradient(14, 14, 1, 14, 14, 13);
+  gl.addColorStop(0, '#ffffff'); gl.addColorStop(.4, 'rgba(120,200,255,.9)'); gl.addColorStop(1, 'rgba(60,140,255,0)');
+  g.fillStyle = gl; g.beginPath(); g.arc(14, 14, 13, 0, TAU); g.fill();
+  return c;
 }
 export function drawTower(g: CanvasRenderingContext2D, t: Tower, x: number, y: number, tm: number, sel = false) {
   const v = TV[t.type], s = .7 + .025 * (t.up[0] + t.up[1]), lvl = Math.max(t.up[0], t.up[1]);
@@ -288,9 +299,8 @@ export function drawTower(g: CanvasRenderingContext2D, t: Tower, x: number, y: n
       spr(g, top, x, y, v.fixed ? 0 : t.ang + Math.PI / 2, s, t.type === 'mitra' && t.multi > 1 ? '#7d8790' : v.tint);
     }
     if (t.type === 'tesla') {
-      const gl = g.createRadialGradient(x, y, 1, x, y, 13);
-      gl.addColorStop(0, '#ffffff'); gl.addColorStop(.4, 'rgba(120,200,255,.9)'); gl.addColorStop(1, 'rgba(60,140,255,0)');
-      g.fillStyle = gl; g.beginPath(); g.arc(x, y, 11 + Math.sin(tm * 9) * 2, 0, TAU); g.fill();
+      const r = 11 + Math.sin(tm * 9) * 2;
+      g.drawImage(getTeslaGlow(), x - r, y - r, r * 2, r * 2);
     }
     if (t.type === 'radar') {
       g.save(); g.translate(x, y); g.rotate(tm * 2);
@@ -345,6 +355,37 @@ export function ghostTower(type: string, x = 0, y = 0): Tower {
   return { ...TDEF, ...TOWERS[type].base, type, name: TOWERS[type].name, id: ghostId--, x, y, up: [0, 0], spent: 0, pops: 0, dealt: 0, dps: 0, dacc: 0, prio: 0,
     cd: .2, cd2: 0, cd3: 0, ang: -Math.PI / 2, body: -Math.PI / 2, abCd: 0, boostT: 0, boostMul: 1,
     bf: { range: 1, rate: 1, camo: false, pierce: 0, dmg: 0, armor: false }, pa: Math.random() * TAU, px: x, py: y, hd: 0, spin: 0 };
+}
+
+// ---------- Projectiles procéduraux pré-rendus ----------
+const shotCache: Record<string, HTMLCanvasElement> = {};
+export function shotSprite(k = 'spike', kind?: string): HTMLCanvasElement {
+  const key = (k === 'disc' || k === 'bigdisc') && kind === 'normal' ? k + 'N' : k;
+  if (shotCache[key]) return shotCache[key];
+  const sz = k === 'bigdisc' ? 50 : k === 'harpoon' || k === 'bolt' ? 40 : 22;
+  const c = shotCache[key] = mkCanvas(sz, sz), g = ctx2d(c);
+  g.translate(sz / 2, sz / 2);
+  if (k === 'glue') {
+    g.fillStyle = '#7ad84a'; g.beginPath(); g.arc(0, 0, 5, 0, TAU); g.fill(); g.strokeStyle = '#3d7a1f'; g.lineWidth = 1.5; g.stroke();
+  } else if (k === 'disc' || k === 'bigdisc') {
+    const r = k === 'disc' ? 7 : 22;
+    g.fillStyle = kind === 'normal' ? '#d8433a' : '#c9d2da'; g.beginPath(); g.arc(0, 0, r, 0, TAU); g.fill();
+    g.strokeStyle = '#333'; g.lineWidth = 1.5; g.stroke();
+    g.fillStyle = '#333'; g.beginPath(); g.arc(0, 0, r * .3, 0, TAU); g.fill(); g.fillStyle = '#fff'; g.fillRect(r * .4, -1, r * .5, 2);
+  } else if (k === 'harpoon' || k === 'bolt') {
+    g.strokeStyle = k === 'bolt' ? '#5a3a1a' : '#6b4a2b'; g.lineWidth = k === 'bolt' ? 2.5 : 3;
+    g.beginPath(); g.moveTo(k === 'bolt' ? -12 : -18, 0); g.lineTo(6, 0); g.stroke();
+    g.fillStyle = '#cfd8e0'; g.beginPath(); g.moveTo(14, 0); g.lineTo(4, -5); g.lineTo(4, 5); g.fill();
+    if (k === 'bolt') { g.fillStyle = '#e04a3a'; g.fillRect(-13, -3, 4, 6); }
+  } else if (k === 'ice') {
+    g.fillStyle = '#c8f2ff'; g.strokeStyle = '#4ab8e0'; g.lineWidth = 1.5;
+    g.beginPath(); g.moveTo(9, 0); g.lineTo(0, -4); g.lineTo(-7, 0); g.lineTo(0, 4); g.closePath(); g.fill(); g.stroke();
+  } else {
+    g.fillStyle = k === 'blade' ? '#dfe6ee' : '#3b3b42';
+    g.beginPath(); g.moveTo(8, 0); g.lineTo(-5, -3); g.lineTo(-5, 3); g.closePath(); g.fill();
+    if (k === 'blade') { g.strokeStyle = '#6c7884'; g.lineWidth = 1; g.stroke(); }
+  }
+  return c;
 }
 
 // ---------- Icônes pour l'interface (canvas haute densité) ----------

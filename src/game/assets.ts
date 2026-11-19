@@ -18,8 +18,10 @@ export function tile(n: number, tint?: string, a = .5) {
   return tileCache[key] = tint ? c : plain[n] = c;
 }
 export function spr(g: CanvasRenderingContext2D, n: number, x: number, y: number, ang = 0, s = 1, tint?: string) {
-  g.save(); g.translate(x, y); if (ang) g.rotate(ang);
-  g.drawImage(tile(n, tint), -32 * s, -32 * s, 64 * s, 64 * s);
+  const c = tile(n, tint), d = 64 * s, h = 32 * s;
+  if (!ang) { g.drawImage(c, x - h, y - h, d, d); return; }
+  g.save(); g.translate(x, y); g.rotate(ang);
+  g.drawImage(c, -h, -h, d, d);
   g.restore();
 }
 
