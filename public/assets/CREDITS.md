@@ -3,6 +3,8 @@
 | Ressource | Auteur | Licence | Source |
 |---|---|---|---|
 | `img/tilesheet.png` — Tower Defense (top-down) | Kenney (kenney.nl) | CC0 | https://opengameart.org/content/tower-defense-300-tilessprites |
+| `fx/` particules (Particle Pack) | Kenney (kenney.nl) | CC0 | https://kenney.nl/assets/particle-pack |
+| `pirate/` boulet & explosions (Pirate Pack) | Kenney (kenney.nl) | CC0 | https://kenney.nl/assets/pirate-pack |
 | `sfx/` tirs, explosions, gel, glu (Sci-fi Sounds) | Kenney | CC0 | https://opengameart.org/content/sci-fi-sounds |
 | `sfx/` interface (Interface Sounds) | Kenney | CC0 | https://opengameart.org/content/interface-sounds |
 | `sfx/pop1-3.ogg` (3 Pop Sounds), `sfx/bigpop.ogg` (Balloon Sounds) | OpenGameArt | CC0 | https://opengameart.org/content/3-pop-sounds · https://opengameart.org/content/balloon-sounds |
