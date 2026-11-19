@@ -165,6 +165,9 @@ const TV: Record<string, Look> = {
   vent: { base: 184, fixed: true }, ruche: { base: 183, fixed: true },
   glacon: { base: 182 }, arbalete: { base: 184 }, coffre: { base: 183, fixed: true },
   navire: {}, ver: { fixed: true }, plante: {},
+  res_uranium: { fixed: true }, res_nuclear: { fixed: true }, res_pump: { fixed: true }, res_fuel: { fixed: true },
+  res_chem: { fixed: true }, res_iron: { fixed: true }, res_ammo: { fixed: true }, res_runway: { fixed: true },
+  res_pylon: { fixed: true }, res_battery: { fixed: true },
 };
 
 // Tourelles dessinées à la main (même style plat que la planche Kenney), canon vers le haut, centrées sur 64x64.
@@ -251,6 +254,64 @@ const TOP: Record<string, (g: G) => void> = {
     for (const [x, y] of [[-16, -16], [12, -16], [-16, 12], [12, 12]]) { rect(g, x, y, 4, 4, 1); fill(g, '#d9a43a', '', 0); }
     circ(g, 0, 0, 7); fill(g, '#d9a43a', '#7a5a10'); line(g, '#7a5a10', 2, 0, 0, 0, -6); line(g, '#3a4048', 3, 9, -8, 9, 8);
   },
+  res_uranium: g => {
+    poly(g, 6, 19); fill(g, '#1f2937', '#4ade80');
+    rect(g, -11, -11, 22, 22, 4); fill(g, '#14532d', '#4ade80', 1.5);
+    circ(g, 0, 0, 7); fill(g, '#4ade80', '#052e16');
+    for (let i = 0; i < 3; i++) { const a = i * TAU / 3 - Math.PI / 2; line(g, '#052e16', 2.5, 0, 0, Math.cos(a) * 6, Math.sin(a) * 6); }
+  },
+  res_nuclear: g => {
+    rect(g, -20, -18, 40, 36, 5); fill(g, '#334155', '#0f172a');
+    for (const x of [-10, 10]) { circ(g, x, -2, 9); fill(g, '#cbd5e1', '#475569'); circ(g, x, -2, 5); fill(g, '#0f172a', '', 0); }
+    rect(g, -14, 10, 28, 6, 2); fill(g, '#38bdf8', '#0284c7', 1);
+    circ(g, 0, -12, 4); fill(g, '#4ade80', '#052e16', 1);
+  },
+  res_pump: g => {
+    rect(g, -18, -14, 36, 28, 4); fill(g, '#1e293b', '#475569');
+    rect(g, -16, -4, 32, 8, 2); fill(g, '#fb923c', '#7c2d12');
+    circ(g, 0, 0, 8); fill(g, '#0f172a', '#94a3b8');
+    rect(g, -3, -18, 6, 16, 2); fill(g, '#64748b');
+  },
+  res_fuel: g => {
+    rect(g, -20, -16, 40, 32, 4); fill(g, '#431407', '#9a3412');
+    for (const x of [-10, 10]) { circ(g, x, -2, 8); fill(g, '#fb923c', '#7c2d12'); shine(g, x, -2, 6); }
+    rect(g, -15, 9, 30, 5, 2); fill(g, '#fdba74', '', 0);
+  },
+  res_chem: g => {
+    rect(g, -19, -17, 38, 34, 5); fill(g, '#2e1065', '#6d28d9');
+    for (const [x, c] of [[-8, '#a78bfa'], [8, '#38bdf8']] as const) {
+      circ(g, x, -2, 7.5); fill(g, c, '#1e1b4b', 1.5); shine(g, x, -2, 6);
+    }
+    rect(g, -12, 9, 24, 5, 2); fill(g, '#c4b5fd', '', 0);
+  },
+  res_iron: g => {
+    poly(g, 8, 19); fill(g, '#475569', '#1e293b');
+    rect(g, -12, -10, 24, 20, 3); fill(g, '#64748b', '#cbd5e1', 1.5);
+    line(g, '#e2e8f0', 3, -7, -5, 7, 5); line(g, '#e2e8f0', 3, 7, -5, -7, 5);
+  },
+  res_ammo: g => {
+    rect(g, -20, -16, 40, 32, 4); fill(g, '#3f3f46', '#18181b');
+    rect(g, -16, -12, 32, 10, 2); fill(g, '#facc15', '#854d0e', 1.5);
+    for (const x of [-10, 0, 10]) {
+      rect(g, x - 3, 2, 6, 11, 2); fill(g, '#d97706', '#451a03', 1);
+      rect(g, x - 2, 0, 4, 3, 1); fill(g, '#fef08a', '', 0);
+    }
+  },
+  res_runway: g => {
+    rect(g, -26, -14, 52, 28, 3); fill(g, '#1e293b', '#475569');
+    for (let x = -18; x <= 14; x += 10) { rect(g, x, -1.5, 6, 3, 1); fill(g, '#f8fafc', '', 0); }
+    for (const x of [-22, 22]) { rect(g, x - 1.5, -10, 3, 20, 1); fill(g, '#facc15', '', 0); }
+  },
+  res_pylon: g => {
+    circ(g, 0, 0, 14); fill(g, '#1e293b', '#38bdf8');
+    line(g, '#38bdf8', 2.5, -10, -10, 10, 10); line(g, '#38bdf8', 2.5, 10, -10, -10, 10);
+    circ(g, 0, 0, 5); fill(g, '#facc15', '#0284c7', 1.5);
+  },
+  res_battery: g => {
+    rect(g, -17, -18, 34, 36, 4); fill(g, '#0f172a', '#38bdf8');
+    rect(g, -11, -12, 22, 24, 2); fill(g, '#1e293b', '#0284c7', 1);
+    for (let y = -8; y <= 6; y += 7) { rect(g, -8, y, 16, 4, 1); fill(g, '#4ade80', '', 0); }
+  },
 };
 const topCache: Record<string, HTMLCanvasElement> = {};
 function drawTop(g: G, type: string, x: number, y: number, ang: number, s: number) {
@@ -313,6 +374,14 @@ export function drawTower(g: CanvasRenderingContext2D, t: Tower, x: number, y: n
       g.restore();
     }
     if (t.type === 'mine') for (let i = 0; i <= Math.min(5, t.up[0] + t.up[1]); i++) spr(g, 273, x - 14 + i * 6, y + 12 - (i % 2) * 4, 0, .5);
+    if (t.type === 'res_runway') {
+      const idx = Math.floor(tm * 5) % 4;
+      for (let i = 0; i < 4; i++) {
+        const bx = x - 16 + i * 10.5;
+        g.fillStyle = i === idx ? '#38bdf8' : 'rgba(56,189,248,0.28)';
+        for (const by of [y - 10, y + 10]) { g.beginPath(); g.arc(bx, by, 2.2, 0, TAU); g.fill(); }
+      }
+    }
   }
   if (t.up[0] || t.up[1]) g.drawImage(pips(t.up), x - 34, y + 20);
   if (t.disabledT && t.disabledT > 0) {

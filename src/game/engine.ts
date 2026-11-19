@@ -6,8 +6,12 @@ import {
   buildQueue, dailyOf, dailyXp, isBossWave, mastLvl, pathDist, posAt, pt, questsOf, rankOf, regrowNext, terrainOk, today,
 } from './data';
 import { blimpSprite, bubbleSprite, buildBg, drawPlane, drawTower, ghostTower, setMarks, shotSprite } from './render';
+import {
+  canPlaceRes, drawDeposits, drawResOverlay, initResState, initTowerRes,
+  removeLinksOf, resCanFire, resConsume, resRateMul, stepResources, toggleLink,
+} from './resources';
 import { botAct, botPerk } from './bot';
-import type { Bonus, Enemy, Fx, FxKind, Game, Kind, Profile, QuestKey, Shot, ShotOpts, Stats2, Tower, Trap } from './types';
+import type { Bonus, Enemy, Fx, FxKind, Game, Kind, Profile, QuestKey, ResKind, ResLink, Shot, ShotOpts, Stats2, Tower, Trap } from './types';
 import { toast, ui, type MenuKind } from './ui.svelte';
 // Turbo : rien n'est dessiné ni entendu, donc ni effets, ni particules, ni textes flottants, ni sons.
 let quiet = false;
@@ -142,7 +146,10 @@ export const game = () => (active ? S : null);
 export const sel = () => (active ? selected : null);
 export const priceOf = (c: number) => Math.round(c * (active ? S.D.cost * B.cost : DIFFS[ui.diffSel].cost) / 5) * 5;
 // Pendant le défi du jour, toutes les tours sont prêtées : même un débutant peut le gagner, et goûter aux tours à venir.
-export const towerOk = (k: string) => (profile.unlockAll || (active && !!S.daily) || rankOf(profile.xp) >= TOWER_RANK[k]) && !(active && S.MD.ban?.includes(k));
+export const towerOk = (k: string) => {
+  if (TOWERS[k].cat === 'logistique') return active && !!S.MD.resources;
+  return (profile.unlockAll || (active && !!S.daily) || rankOf(profile.xp) >= TOWER_RANK[k]) && !(active && S.MD.ban?.includes(k));
+};
 export const towerBanned = (k: string) => active && !!S.MD.ban?.includes(k);
 const recKey = () => S.mi + '-' + S.di + (S.mode ? '-' + MODES[S.mode].k : '');
 const touch = () => { ui.sel++; hint(); };
@@ -150,11 +157,26 @@ const touch = () => { ui.sel++; hint(); };
 function sync() {
   ui.money = S.money; ui.lives = S.lives; ui.maxLives = S.D.lives; ui.wave = S.wave; ui.waves = S.D.waves; ui.freeplay = S.freeplay;
   ui.running = S.running; ui.speed = S.speed; ui.auto = S.auto;
+  ui.resMode = !!S.MD.resources;
+  ui.wiring = ui.placing === 'wire' || (S.res?.wiringFrom ?? null) !== null;
+  if (S.res) {
+    ui.resGrid = {
+      mwProd: S.res.mwProd, mwUse: S.res.mwUse,
+      bat: Math.round(S.res.bat), batMax: S.res.batMax,
+      eff: S.res.eff, overclock: S.res.overclock,
+    };
+  }
   hint();
 }
 // Conseils de prise en main : une étape à la fois, jusqu'à la première amélioration achetée.
 let touchUI = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
 function hint() {
+  if (ui.placing === 'wire') {
+    ui.hint = S.res?.wiringFrom != null
+      ? 'Clique sur le bâtiment ou la tour cible pour tirer le câble/conduit (Maj+clic pour chaîner, Clic droit pour annuler).'
+      : 'Clique sur un bâtiment source (centrale, pompe, pylône, foreuse...) pour commencer le câble.';
+    return;
+  }
   if (!active || profile.tuto || S.over) { ui.hint = ''; return; }
   ui.hint = ui.placing ? (touchUI ? 'Touche le terrain pour voir la portée, puis touche au même endroit pour poser.' : 'Clique près du chemin pour poser la tour. Clic droit pour annuler.')
     : !S.towers.length ? 'Choisis une tour dans la boutique pour défendre le chemin.'
@@ -178,7 +200,8 @@ export function newGame(mi: number, di: number, mode = 0, daily = 0, startWave =
   S = { mi, di, mode, MD, m, D, money: initMoney, lives: D.lives, wave: actualStart - 1, enemies: [], towers: [], projs: [], fx: [], parts: [],
         floats: [], traps: [], timers: [], queue: [], wt: 0, clock: 0, running: false, speed: 1, auto: false, paused: false, over: false,
         freeplay: MD.k === 'apoc', cashF: 0, pops: 0, flash: 0, cmdT: 0, autoT: 0, banner: null, bg: buildBg(m), aim: null, leaked: 0,
-        xp0: profile.xp, daily, perks: [], pick: null, tok0: profile.tokens };
+        xp0: profile.xp, daily, perks: [], pick: null, tok0: profile.tokens,
+        res: MD.resources ? initResState(m, mi) : undefined };
   calcB();
   active = true; ui.active = true; selected = null; ui.placing = null; ui.boss = null; ui.paused = false; combo = 0; shake = 0;
   music(['level1', 'level2', 'level3'][mi % 3]);
@@ -187,10 +210,12 @@ export function newGame(mi: number, di: number, mode = 0, daily = 0, startWave =
 export function saveGame() {
   if (!active || S.over || S.MD.k === 'apoc') return;
   store.set('bd2-save', { mi: S.mi, di: S.di, mode: S.mode, daily: S.daily, money: S.money, lives: S.lives, wave: S.wave, freeplay: S.freeplay, pops: S.pops, leaked: S.leaked, perks: S.perks, pick: S.pick,
-    towers: S.towers.map(t => ({ type: t.type, x: t.x, y: t.y, up: t.up, prio: t.prio, spent: t.spent, pops: t.pops, dealt: Math.round(t.dealt), tx: t.tx, ty: t.ty, bank: t.bank })) });
+    resLinks: S.res?.links.map(l => ({ a: S.towers.findIndex(t => t.id === l.a), b: S.towers.findIndex(t => t.id === l.b), k: l.k })),
+    resBat: S.res?.bat, resOc: S.res?.overclock,
+    towers: S.towers.map(t => ({ type: t.type, x: t.x, y: t.y, up: t.up, prio: t.prio, spent: t.spent, pops: t.pops, dealt: Math.round(t.dealt), tx: t.tx, ty: t.ty, bank: t.bank, resBuf: t.resBuf })) });
 }
-interface SavedTower { type: string; x: number; y: number; up: [number, number]; prio: number; spent: number; pops: number; dealt?: number; tx?: number; ty?: number; bank?: number }
-interface Save { mi: number; di: number; mode?: number; daily?: number; money: number; lives: number; wave: number; freeplay: boolean; pops?: number; leaked?: number; perks?: string[]; pick?: string[] | null; towers: SavedTower[] }
+interface SavedTower { type: string; x: number; y: number; up: [number, number]; prio: number; spent: number; pops: number; dealt?: number; tx?: number; ty?: number; bank?: number; resBuf?: Partial<Record<ResKind, number>> }
+interface Save { mi: number; di: number; mode?: number; daily?: number; money: number; lives: number; wave: number; freeplay: boolean; pops?: number; leaked?: number; perks?: string[]; pick?: string[] | null; towers: SavedTower[]; resLinks?: { a: number; b: number; k: ResKind }[]; resBat?: number; resOc?: boolean }
 export const savedGame = () => { const s = store.get<Save | null>('bd2-save', null); return s && MAPS[s.mi] && TOWERS ? s : null; };
 export function loadGame() {
   const s = savedGame();
@@ -206,8 +231,17 @@ export function loadGame() {
     const t = makeTower(o.type, o.x, o.y);
     o.up.forEach((n, p) => { for (let i = 0; i < n; i++) TOWERS[o.type].paths[p][i][3](t); });
     Object.assign(t, { up: [...o.up], prio: o.prio, spent: o.spent, pops: o.pops, dealt: o.dealt ?? 0, tx: o.tx, ty: o.ty, bank: o.bank ?? 0 });
+    if (o.resBuf) t.resBuf = { ...o.resBuf };
     if (t.ab) t.abCd = ABIL[t.ab].cd * .5;
     S.towers.push(t);
+  }
+  if (S.res && s.resLinks) {
+    for (const l of s.resLinks) {
+      const a = S.towers[l.a], b = S.towers[l.b];
+      if (a && b) S.res.links.push({ a: a.id, b: b.id, k: l.k, flow: 0 });
+    }
+    if (typeof s.resBat === 'number') S.res.bat = s.resBat;
+    if (typeof s.resOc === 'boolean') S.res.overclock = s.resOc;
   }
   sync(); ui.waveRev++;
   return true;
@@ -359,6 +393,7 @@ const seenIds = new Set<number>(), tmpEnemies: Enemy[] = [], beamHits: [number, 
 function makeTower(type: string, x: number, y: number): Tower {
   const t = ghostTower(type, x, y);
   t.id = ++uid;
+  if (active && S.MD.resources) initTowerRes(t);
   return t;
 }
 export function upState(t: Tower, p: number): 'max' | 'lock' | 'mode' | 'unique' | null {
@@ -385,6 +420,7 @@ export const sellValue = (t: Tower) => Math.floor(t.spent * S.D.sell) + Math.flo
 export function sell(t: Tower | null) {
   if (!active || !t || S.MD.noSell) return;
   const v = sellValue(t);
+  removeLinksOf(S, t.id);
   S.money += v; S.towers.splice(S.towers.indexOf(t), 1);
   floatTxt(t.x, t.y - 20, '+' + v + ' $', '#ffe066', 1);
   profile.stats.sold++;
@@ -401,7 +437,7 @@ export function aimMortar(t: Tower) { S.aim = t; play('click'); }
 // Le rayon d'un soutien ne suit pas le bonus de portée : applyBuffs lit t.range directement.
 export const eRange = (t: Tower) => t.range * t.bf.range * (active && t.mode !== 'support' ? B.range : 1);
 export const eRate = (t: Tower) => t.rate * t.bf.rate * (t.boostT > 0 ? t.boostMul : 1)
-  * (active ? (S.cmdT > 0 ? .5 : 1) * B.rate * (1 - .03 * mastLvl(profile.mast[t.type])) : 1);
+  * (active ? (S.cmdT > 0 ? .5 : 1) * B.rate * (1 - .03 * mastLvl(profile.mast[t.type])) * resRateMul(S, t) : 1);
 export const eCamo = (t: Tower) => t.camo || t.bf.camo;
 export const eKind = (t: Tower): Kind | undefined => t.kind === 'sharp' && t.bf.armor ? 'normal' : t.kind;
 export const ePierce = (t: Tower) => t.pierce + t.bf.pierce + (active ? B.pierce : 0);
@@ -413,6 +449,7 @@ function applyBuffs() {
   if (!sup) return;
   for (const r of S.towers) {
     if (r.mode !== 'support') continue;
+    if (S.MD.resources && (r.resBuf?.energy ?? 0) <= 0.01) continue;
     const R2 = r.range * r.range;
     for (const t of S.towers) {
       if (t === r || (t.x - r.x) ** 2 + (t.y - r.y) ** 2 > R2) continue;
@@ -472,24 +509,26 @@ function towerAct(t: Tower, dt: number) {
   if (t.beamT && t.beamT > 0) t.beamT -= dt;
   if (t.ab && t.abCd > 0) t.abCd -= dt;
   if (t.type === 'char') t.body += (((t.ang - t.body + Math.PI * 3) % TAU) - Math.PI) * Math.min(1, dt * 4);
-  if (t.mode === 'income' || t.mode === 'support' || t.mode === 'bank') return;
+  if (t.mode === 'income' || t.mode === 'support' || t.mode === 'bank' || t.mode.startsWith('res_')) return;
   if (t.mode === 'plane') return planeAct(t, dt);
   if (t.mode === 'drone') return droneAct(t, dt);
   const R = eRange(t);
-  if (t.coax && (t.cd2 -= dt) <= 0) {
+  if (t.coax && (t.cd2 -= dt) <= 0 && resCanFire(S, t)) {
     const e = target(t, t.x, t.y, R);
     if (e) {
       t.cd2 = .12 * (eRate(t) / t.rate);
       shoot({ x: t.x, y: t.y, ang: Math.atan2(e.y - t.y, e.x - t.x) + (Math.random() - .5) * .1, speed: 650, life: (R + 30) / 650, pierce: 2, dmg: 1,
         kind: t.bf.armor ? 'normal' : 'sharp', src: t, spr: 273 });
+      resConsume(S, t, .25);
       play('shoot', .25, .08);
     }
   }
   if ((t.cd -= dt) > 0) return;
+  if (!resCanFire(S, t)) return;
   if (t.mode === 'proj') {
     const e = target(t, t.x, t.y, R, t.kind === 'glue' ? x => !(x.glueT > 1 && x.glueF <= t.glueF) && (!BT[x.t].blimp || t.glueBlimp) : undefined);
     if (!e) return;
-    t.cd = eRate(t); t.ang = Math.atan2(e.y - t.y, e.x - t.x);
+    t.cd = eRate(t); resConsume(S, t); t.ang = Math.atan2(e.y - t.y, e.x - t.x);
     const n = t.multi || 1;
     for (let i = 0; i < n; i++) {
       if (t.twin) {
@@ -503,12 +542,12 @@ function towerAct(t: Tower, dt: number) {
     play(t.snd ?? 'shoot', .45);
   } else if (t.mode === 'burst') {
     if (!target(t, t.x, t.y, R)) return;
-    t.cd = eRate(t); t.spin += .2;
+    t.cd = eRate(t); resConsume(S, t); t.spin += .2;
     for (let i = 0; i < t.burst; i++) towerShot(t, t.spin + i * TAU / t.burst, { life: R / t.speed + .05 });
     play('shoot', .35);
   } else if (t.mode === 'ring') {
     if (!target(t, t.x, t.y, R)) return;
-    t.cd = eRate(t);
+    t.cd = eRate(t); resConsume(S, t);
     let n = 0;
     near(t.x, t.y, R + 60, e => {
       if (!e.alive || n >= 60) return;
@@ -529,7 +568,7 @@ function towerAct(t: Tower, dt: number) {
       if (BT[e.t].blimp ? t.deep : t.deep || !BT[e.t].immune.includes('cold')) tmpEnemies.push(e);
     });
     if (!tmpEnemies.length) return;
-    t.cd = eRate(t);
+    t.cd = eRate(t); resConsume(S, t); resConsume(S, t);
     for (const e of tmpEnemies) {
       if (BT[e.t].blimp) { e.slowT = 2; e.slowF = .55; hit(e, eDmg(t), 'normal', t); continue; }
       hit(e, eDmg(t), t.deep ? 'normal' : 'cold', t);
@@ -540,7 +579,7 @@ function towerAct(t: Tower, dt: number) {
   } else if (t.mode === 'hitscan') {
     let e = target(t, t.x, t.y, R);
     if (!e) return;
-    t.cd = eRate(t); t.ang = Math.atan2(e.y - t.y, e.x - t.x);
+    t.cd = eRate(t); resConsume(S, t); t.ang = Math.atan2(e.y - t.y, e.x - t.x);
     seenIds.clear();
     for (let k = 0; k < ePierce(t) && e; k++) {
       fx({ k: 'line', x: t.x + Math.cos(t.ang) * 20, y: t.y + Math.sin(t.ang) * 20, x2: e.x, y2: e.y, t: .09, c: t.type === 'plante' ? '#7ad84a' : '#fff3b0' });
@@ -551,14 +590,14 @@ function towerAct(t: Tower, dt: number) {
   } else if (t.mode === 'factory') {
     pileSpots(t);
     if (!t.spots!.length || !S.running || S.traps.filter(x => x.src === t).length >= 25) return;
-    t.cd = eRate(t); dropPile(t);
+    t.cd = eRate(t); resConsume(S, t); dropPile(t);
   } else if (t.mode === 'mortar') {
     if (!S.enemies.some(e => e.d > 8)) return;
-    t.cd = eRate(t); fireShell(t);
+    t.cd = eRate(t); resConsume(S, t); fireShell(t);
   } else if (t.mode === 'flame') {
     const e = target(t, t.x, t.y, R);
     if (!e) return;
-    t.cd = eRate(t); t.ang = Math.atan2(e.y - t.y, e.x - t.x);
+    t.cd = eRate(t); resConsume(S, t); t.ang = Math.atan2(e.y - t.y, e.x - t.x);
     const cap = ePierce(t), camo = eCamo(t);
     let n = 0;
     near(t.x, t.y, R + 60, o => {
@@ -596,7 +635,7 @@ function towerAct(t: Tower, dt: number) {
       t.beams.push([t.x + cx * L, t.y + cy * L]);
     }
     if (!t.beams.length) { t.heat = 0; return; }
-    t.cd = eRate(t); t.beamT = .2;
+    t.cd = eRate(t); t.beamT = .2; resConsume(S, t);
     play('zap', .1, .35);
   } else if (t.mode === 'push') {
     const cap = ePierce(t);
@@ -608,7 +647,7 @@ function towerAct(t: Tower, dt: number) {
       if (BT[e.t].blimp ? t.pushB : e.pushed < 8) tmpEnemies.push(e);
     });
     if (!tmpEnemies.length) return;
-    t.cd = eRate(t);
+    t.cd = eRate(t); resConsume(S, t); resConsume(S, t);
     for (const e of tmpEnemies) {
       if (BT[e.t].blimp) { e.d = Math.max(0, e.d - 15); posAt(S.m.P[e.p], e.d, e); continue; }
       e.d = Math.max(0, e.d - t.push); e.pushed++; // plafond de 8 poussées : évite de bloquer une bulle à l'infini
@@ -621,7 +660,7 @@ function towerAct(t: Tower, dt: number) {
   } else if (t.mode === 'chain') {
     let cur = target(t, t.x, t.y, R);
     if (!cur) return;
-    t.cd = eRate(t);
+    t.cd = eRate(t); resConsume(S, t);
     const pts: [number, number][] = [[t.x, t.y - 14]];
     seenIds.clear();
     for (let k = 0; k < ePierce(t) && cur; k++) {
@@ -670,24 +709,30 @@ function fireShell(t: Tower, spread?: number) {
   play('boom', .2, .2);
 }
 function planeAct(t: Tower, dt: number) {
-  t.pa += dt * .9;
-  const a = t.pa;
-  t.px = Math.max(20, Math.min(W - 20, t.x + 150 * Math.sin(a)));
-  t.py = Math.max(20, Math.min(H - 20, t.y + 80 * Math.sin(2 * a)));
-  t.hd = Math.atan2(160 * Math.cos(2 * a), 150 * Math.cos(a));
-  if (!S.enemies.length) return;
+  const grounded = S.MD.resources && !t.resRunway;
+  if (!grounded) {
+    t.pa += dt * .9;
+    const a = t.pa;
+    t.px = Math.max(20, Math.min(W - 20, t.x + 150 * Math.sin(a)));
+    t.py = Math.max(20, Math.min(H - 20, t.y + 80 * Math.sin(2 * a)));
+    t.hd = Math.atan2(160 * Math.cos(2 * a), 150 * Math.cos(a));
+  } else {
+    t.px += (t.x - t.px) * Math.min(1, dt * 4);
+    t.py += (t.y - t.py) * Math.min(1, dt * 4);
+  }
+  if (!S.enemies.length || grounded || !resCanFire(S, t)) return;
   if ((t.cd -= dt) <= 0) {
-    t.cd = eRate(t);
+    t.cd = eRate(t); resConsume(S, t);
     for (let i = 0; i < t.burst; i++) shoot({ x: t.px, y: t.py, ang: t.hd + i * TAU / t.burst, speed: t.speed, life: .7, pierce: ePierce(t), dmg: eDmg(t), kind: eKind(t), src: t, spr: t.proj });
     play('shoot', .25, .1);
   }
   if (t.missiles && (t.cd2 -= dt) <= 0) {
     const e = target(t, t.px, t.py, 380);
-    if (e) { t.cd2 = .9 * (eRate(t) / t.rate); shoot({ x: t.px, y: t.py, ang: t.hd, speed: 380, life: 2, dmg: 3, kind: 'explo', blast: 35, src: t, spr: 253, homing: true, tgt: e, bm: 2 }); play('rocket', .3, .15); }
+    if (e) { t.cd2 = .9 * (eRate(t) / t.rate); resConsume(S, t, .5); shoot({ x: t.px, y: t.py, ang: t.hd, speed: 380, life: 2, dmg: 3, kind: 'explo', blast: 35, src: t, spr: 253, homing: true, tgt: e, bm: 2 }); play('rocket', .3, .15); }
   }
   if (t.bombs && (t.cd3 -= dt) <= 0) {
     let any = false; near(t.px, t.py, 70, e => { any ||= e.alive && (e.x - t.px) ** 2 + (e.y - t.py) ** 2 < 70 * 70; });
-    if (any) { t.cd3 = 1.3; const x = t.px, y = t.py; S.timers.push({ at: S.clock + .25, fn: () => explode(x, y, 55, 2 + (t.up[1] > 3 ? 2 : 0), 'explo', t) }); }
+    if (any) { t.cd3 = 1.3; resConsume(S, t, .5); const x = t.px, y = t.py; S.timers.push({ at: S.clock + .25, fn: () => explode(x, y, 55, 2 + (t.up[1] > 3 ? 2 : 0), 'explo', t) }); }
   }
 }
 function droneAct(t: Tower, dt: number) {
@@ -710,9 +755,10 @@ function droneAct(t: Tower, dt: number) {
     const ox = (lead?.x ?? t.x) + Math.cos(a) * rad - d.x, oy = (lead?.y ?? t.y) + Math.sin(a) * rad - d.y, l = Math.hypot(ox, oy);
     if (t.roam && l > step) { d.x += ox / l * step; d.y += oy / l * step; } else { d.x += ox; d.y += oy; }
     if ((d.cd -= dt) > 0) return;
+    if (!resCanFire(S, t)) return;
     const e = t.roam ? target(t, d.x, d.y, R) : target(t, t.x, t.y, R);
     if (!e) return;
-    d.cd = eRate(t);
+    d.cd = eRate(t); resConsume(S, t, .35);
     const ang = Math.atan2(e.y - d.y, e.x - d.x);
     shoot({ x: d.x, y: d.y, ang, speed: t.speed, life: (R + 60) / t.speed, pierce: ePierce(t), dmg: eDmg(t), kind: eKind(t), src: t, spr: t.proj, bm: t.blimpMul });
     play('shoot', .15, .12);
@@ -1004,6 +1050,7 @@ function update(dt: number) {
   else { const u = ui.boss, sh = boss.shield > 0; if (u.hp !== boss.hp) u.hp = boss.hp; if (u.max !== boss.maxHp) u.max = boss.maxHp; if (u.shield !== sh) u.shield = sh; }
   if (S.lives <= 0) { S.lives = 0; return endGame(false); }
   buildGrid();
+  if (S.MD.resources) stepResources(S, dt);
   applyBuffs();
   for (const t of S.towers) towerAct(t, dt);
   if ((dpsT += dt) >= 1) { // stats lissées sur ~2 s de jeu
@@ -1099,15 +1146,42 @@ export function canPlace(x: number, y: number, k?: string) {
   if (!terrainOk(S.m, x, y, k)) return false;
   if (pathDist(S.m, x, y) < 40) return false;
   if (S.m.decorObjs!.some(d => Math.hypot(d.x - x, d.y - y) < d.r + 14)) return false;
+  if (S.MD.resources && k && !canPlaceRes(S, k, x, y)) return false;
   return S.towers.every(t => Math.hypot(t.x - x, t.y - y) > 34);
 }
 const onPath = (x: number, y: number) => pathDist(S.m, x, y) < 20 && x > 0 && y > 0 && x < W && y < H;
+export function toggleWireTool(fromId?: number) {
+  if (!active || !S.MD.resources || !S.res) return;
+  if (fromId !== undefined) {
+    ui.placing = 'wire';
+    S.res.wiringFrom = fromId;
+  } else {
+    ui.placing = ui.placing === 'wire' ? null : 'wire';
+    S.res.wiringFrom = null;
+  }
+  play('click'); sync(); touch();
+}
+export function disconnectTower(t: Tower) {
+  if (!active || !S.res) return;
+  removeLinksOf(S, t.id);
+  play('click'); sync(); touch();
+}
+export function toggleOverclock() {
+  if (!active || !S.res) return;
+  S.res.overclock = !S.res.overclock;
+  play('click'); sync();
+}
+export function towerLinksCount(t: Tower): number {
+  return S.res ? S.res.links.filter(l => l.a === t.id || l.b === t.id).length : 0;
+}
 export function selectPlace(k: string | null) {
   pv = null;
-  if (!active || S.over || !k) { ui.placing = null; return; }
+  if (active && S.res) S.res.wiringFrom = null;
+  if (!active || S.over || !k) { ui.placing = null; sync(); return; }
+  if (k === 'wire') return toggleWireTool();
   const trap = k.startsWith('trap:'), cost = trap ? TRAPS[k.slice(5)].cost : TOWERS[k].cost;
   if (S.money < priceOf(cost) || (!trap && !towerOk(k))) { play('error'); return; }
-  ui.placing = ui.placing === k ? null : k; selected = null; play('click'); touch();
+  ui.placing = ui.placing === k ? null : k; selected = null; play('click'); sync(); touch();
 }
 export function placeTower(k: string, x: number, y: number): Tower | null {
   const c = priceOf(TOWERS[k].cost);
@@ -1173,6 +1247,31 @@ let pv: { x: number; y: number } | null = null;
 function clickBoard(x: number, y: number, shift: boolean) {
   if (S.aim) { S.aim.tx = x; S.aim.ty = y; S.aim = null; play('click'); return; }
   const placing = ui.placing;
+  if (placing === 'wire' && S.res) {
+    const hitT = S.towers.find(t => Math.hypot(t.x - x, t.y - y) < 28);
+    if (!hitT) {
+      if (S.res.wiringFrom !== null) S.res.wiringFrom = null;
+      else ui.placing = null;
+      sync(); touch(); return;
+    }
+    if (S.res.wiringFrom === null) {
+      S.res.wiringFrom = hitT.id; play('click'); sync(); touch(); return;
+    }
+    const src = S.towers.find(t => t.id === S.res!.wiringFrom);
+    if (src && src.id !== hitT.id) {
+      const res = toggleLink(S, src, hitT);
+      if (res === 'added' || res === 'removed') {
+        play(res === 'added' ? 'place' : 'click');
+        S.res.wiringFrom = shift ? hitT.id : null;
+      } else {
+        play('error');
+        floatTxt(hitT.x, hitT.y - 24, res === 'far' ? 'Trop loin !' : 'Incompatible', '#ff5a5a', 1.1);
+      }
+    } else {
+      S.res.wiringFrom = null;
+    }
+    sync(); touch(); return;
+  }
   if (placing && touchUI && (!pv || Math.hypot(pv.x - x, pv.y - y) > 22)) {
     pv = { x, y }; Object.assign(mouse, pv, { in: true }); play('click'); return;
   }
@@ -1197,6 +1296,7 @@ function draw(now: number) {
   const tm = now / 1000, g = ctx, shaking = shake > .4;
   if (shaking) { g.save(); g.translate((Math.random() - .5) * shake, (Math.random() - .5) * shake); shake *= .86; } else shake = 0;
   g.drawImage(S.bg, 0, 0);
+  if (S.MD.resources) drawDeposits(g, S, tm, ui.placing);
   for (const tr of S.traps) {
     g.save();
     if (tr.fly > 0) { const q = 1 - tr.fly / tr.F; g.translate((tr.x0 - tr.x) * (1 - q), (tr.y0 - tr.y) * (1 - q) - Math.sin(q * Math.PI) * 40); }
@@ -1278,6 +1378,7 @@ function draw(now: number) {
     g.beginPath(); g.arc(ax, ay, 16, 0, TAU); g.moveTo(ax - 24, ay); g.lineTo(ax + 24, ay); g.moveTo(ax, ay - 24); g.lineTo(ax, ay + 24); g.stroke();
   }
   drawFx(g);
+  if (S.MD.resources) drawResOverlay(g, S, tm, mouse, ui.placing, s);
   for (const p of S.parts) { g.globalAlpha = Math.min(1, p.t * 3); g.fillStyle = p.c; const z = p.sz || 4; g.fillRect(p.x - z / 2, p.y - z / 2, z, z); }
   g.globalAlpha = 1;
   g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round';
@@ -1287,7 +1388,7 @@ function draw(now: number) {
   }
   g.globalAlpha = 1;
   const placing = ui.placing;
-  if (mouse.in && placing) {
+  if (mouse.in && placing && placing !== 'wire') {
     if (placing.startsWith('trap:')) {
       const ok = onPath(mouse.x, mouse.y);
       g.globalAlpha = .7; g.fillStyle = ok ? '#fff' : '#f33'; g.beginPath(); g.arc(mouse.x, mouse.y, 12, 0, TAU); g.fill(); g.globalAlpha = 1;
@@ -1405,7 +1506,7 @@ function onKey(e: KeyboardEvent) {
   if (e.key === 'Escape') {
     if (S.over) return;
     if (ui.menu) hideMenu();
-    else if (ui.placing || selected || S.aim) { ui.placing = null; selected = null; S.aim = null; touch(); }
+    else if (ui.placing || selected || S.aim || S.res?.wiringFrom != null) { ui.placing = null; selected = null; S.aim = null; if (S.res) S.res.wiringFrom = null; sync(); touch(); }
     else showMenu('pause');
     return;
   }
@@ -1458,7 +1559,7 @@ export function attach(canvas: HTMLCanvasElement) {
   cv.addEventListener('pointerdown', ev => { const t = ev.pointerType === 'touch'; if (t !== touchUI) { touchUI = t; hint(); } });
   cv.addEventListener('pointermove', ev => { Object.assign(mouse, canvasPos(ev)); mouse.in = true; });
   cv.addEventListener('pointerleave', ev => { if (ev.pointerType !== 'touch') mouse.in = false; }); // au doigt, l'aperçu reste après la touche
-  cv.addEventListener('contextmenu', ev => { ev.preventDefault(); ui.placing = null; selected = null; if (active) S.aim = null; touch(); });
+  cv.addEventListener('contextmenu', ev => { ev.preventDefault(); ui.placing = null; selected = null; if (active) { S.aim = null; if (S.res) S.res.wiringFrom = null; sync(); } touch(); });
   cv.addEventListener('click', ev => { if (active && !S.over && !ui.menu) { const p = canvasPos(ev); clickBoard(p.x, p.y, ev.shiftKey); } });
 
   let bgWorker: Worker | null = null;
