@@ -25,6 +25,27 @@ export function spr(g: CanvasRenderingContext2D, n: number, x: number, y: number
   g.restore();
 }
 
+const EXTRA: Record<string, string> = {
+  smoke: 'assets/fx/smoke_04.png', fire: 'assets/fx/fire_01.png', star: 'assets/fx/star_08.png',
+  glow: 'assets/fx/circle_05.png', spark: 'assets/fx/spark_04.png', magic: 'assets/fx/magic_03.png',
+  cannonball: 'assets/pirate/cannonBall.png',
+  boom1: 'assets/pirate/explosion1.png', boom2: 'assets/pirate/explosion2.png', boom3: 'assets/pirate/explosion3.png',
+};
+const IMGS: Record<string, HTMLImageElement> = {};
+for (const [k, src] of Object.entries(EXTRA)) { const im = new Image(); im.src = src; IMGS[k] = im; }
+/** Dessine un sprite haute résolution depuis `public/assets/{fx,pirate}` (retourne false si pas encore chargé). */
+export function drawImg(g: CanvasRenderingContext2D, k: string, x: number, y: number, sz: number, ang = 0, add = false) {
+  const im = IMGS[k];
+  if (!im?.complete || !im.naturalWidth) return false;
+  g.save();
+  if (add) g.globalCompositeOperation = 'lighter';
+  g.translate(x, y);
+  if (ang) g.rotate(ang);
+  g.drawImage(im, -sz / 2, -sz / 2, sz, sz);
+  g.restore();
+  return true;
+}
+
 // ---------- Audio : effets en Web Audio (un <audio> rejoué à chaque tir bloquait le rendu) ----------
 const SFX_LIST: Record<string, number> = {
   pop1: 6, pop2: 6, pop3: 6, bigpop: 3, shoot: 5, zap: 3, snipe: 3, boom: 4, bigboom: 2, metal: 2, frost: 2, glue: 3,

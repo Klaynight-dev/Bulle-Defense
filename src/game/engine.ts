@@ -1,5 +1,5 @@
 // Moteur : état de partie, combat, boucle, rendu de la partie, entrées, sauvegarde, succès.
-import { AUD, ctx2d, hush, music, play, popSound, SHEET, spr } from './assets';
+import { AUD, ctx2d, drawImg, hush, music, play, popSound, SHEET, spr } from './assets';
 import {
   ABIL, ABKEYS, ABLABEL, ACHIEVEMENTS, BOSS_TEXT, BOSS_WAVES, BT, DAILY_WAVES, DIFFS, H, HOTKEYS, HOTLABEL, LAB_COST, MAPS, MAST, MODES, PERK_EVERY, PERKS,
   QUEST_TOK, QUEST_XP, QUESTS, TAU, TOWER_KEYS, TOWER_RANK, TOWERS, TRAPS, W,
@@ -1337,16 +1337,19 @@ function drawFx(g: CanvasRenderingContext2D) {
     const p = 1 - f.t / f.T;
     g.globalAlpha = Math.max(0, 1 - p);
     if (f.k === 'boom') {
-      g.fillStyle = 'rgba(255,170,50,.5)'; g.beginPath(); g.arc(f.x, f.y, f.r * (.5 + .6 * p), 0, TAU); g.fill();
-      spr(g, 21, f.x, f.y, f.x, f.r / 26 * (.6 + .7 * p));
-      if (p < .5) spr(g, 298, f.x, f.y, 0, f.r / 40);
+      drawImg(g, 'smoke', f.x, f.y, f.r * (1.2 + 1.1 * p), f.x);
+      const bk = p < .33 ? 'boom3' : p < .66 ? 'boom2' : 'boom1';
+      if (!drawImg(g, bk, f.x, f.y, f.r * (1.1 + .8 * p), f.x)) spr(g, 21, f.x, f.y, f.x, f.r / 26 * (.6 + .7 * p));
+      if (p < .55) drawImg(g, 'fire', f.x, f.y, f.r * (1.3 - .4 * p), f.y, true);
     } else if (f.k === 'pop') {
-      g.fillStyle = '#fff'; g.beginPath();
-      for (let i = 0; i < 16; i++) { const a = i * TAU / 16, rr = (i % 2 ? .5 : 1) * (f.r + 4 + p * 6); g.lineTo(f.x + Math.cos(a) * rr, f.y + Math.sin(a) * rr); }
-      g.fill();
+      if (!drawImg(g, 'star', f.x, f.y, (f.r + 6 + p * 8) * 2.2, f.x + p * 2, true)) {
+        g.fillStyle = '#fff'; g.beginPath();
+        for (let i = 0; i < 16; i++) { const a = i * TAU / 16, rr = (i % 2 ? .5 : 1) * (f.r + 4 + p * 6); g.lineTo(f.x + Math.cos(a) * rr, f.y + Math.sin(a) * rr); }
+        g.fill();
+      }
     } else if (f.k === 'ring') {
       g.beginPath(); g.arc(f.x, f.y, f.r * (.4 + .6 * p), 0, TAU);
-      if (f.fill) { g.fillStyle = f.fill; g.fill(); }
+      if (f.fill) { g.fillStyle = f.fill; g.fill(); drawImg(g, 'magic', f.x, f.y, f.r * (.9 + 1.1 * p), p * 1.5, true); }
       g.strokeStyle = f.c; g.lineWidth = 3; g.stroke();
     } else if (f.k === 'line') {
       g.strokeStyle = f.c; g.lineWidth = 2.5; g.beginPath(); g.moveTo(f.x, f.y); g.lineTo(f.x2, f.y2); g.stroke();
@@ -1362,15 +1365,18 @@ function drawFx(g: CanvasRenderingContext2D) {
       }
     } else if (f.k === 'beam') {
       g.fillStyle = 'rgba(255,240,150,.7)'; g.fillRect(f.x - 10 * (1 - p), 0, 20 * (1 - p), f.y);
-      spr(g, 21, f.x, f.y, 0, 2 + p);
+      drawImg(g, 'glow', f.x, f.y, 70 + 30 * p, 0, true);
+      if (!drawImg(g, 'fire', f.x, f.y, 90 + 40 * p, p * 3, true)) spr(g, 21, f.x, f.y, 0, 2 + p);
     } else if (f.k === 'shell') {
       g.globalAlpha = 1;
       const x = f.x0 + (f.x1 - f.x0) * p, y = f.y0 + (f.y1 - f.y0) * p;
       g.fillStyle = 'rgba(0,0,0,.25)'; g.beginPath(); g.ellipse(x, y, 6, 3, 0, 0, TAU); g.fill();
-      spr(g, 275, x, y - Math.sin(p * Math.PI) * 140, 0, .5 + Math.sin(p * Math.PI) * .4);
+      if (!drawImg(g, 'cannonball', x, y - Math.sin(p * Math.PI) * 140, 22 + Math.sin(p * Math.PI) * 16)) spr(g, 275, x, y - Math.sin(p * Math.PI) * 140, 0, .5 + Math.sin(p * Math.PI) * .4);
     } else if (f.k === 'spark') {
-      g.strokeStyle = '#fff6b0'; g.lineWidth = 2;
-      for (let i = 0; i < 4; i++) { const a = i * 1.57 + .7; g.beginPath(); g.moveTo(f.x, f.y); g.lineTo(f.x + Math.cos(a) * 10, f.y + Math.sin(a) * 10); g.stroke(); }
+      if (!drawImg(g, 'spark', f.x, f.y, 32 + p * 16, f.x, true)) {
+        g.strokeStyle = '#fff6b0'; g.lineWidth = 2;
+        for (let i = 0; i < 4; i++) { const a = i * 1.57 + .7; g.beginPath(); g.moveTo(f.x, f.y); g.lineTo(f.x + Math.cos(a) * 10, f.y + Math.sin(a) * 10); g.stroke(); }
+      }
     } else if (f.k === 'splat') { g.fillStyle = '#7ad84a'; g.beginPath(); g.arc(f.x, f.y, 8 + p * 8, 0, TAU); g.fill(); }
   }
   g.globalAlpha = 1;
