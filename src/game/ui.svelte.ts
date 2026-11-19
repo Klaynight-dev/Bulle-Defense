@@ -17,6 +17,9 @@ export const ui = $state({
   mapSel: 0, diffSel: 1, modeSel: 0,
   boss: null as null | { name: string; hp: number; max: number; shield: boolean },
   hint: '',  // conseil de prise en main affiché sur le terrain (vide : rien)
+  resMode: false,
+  wiring: false,
+  resGrid: { mwProd: 0, mwUse: 0, bat: 0, batMax: 0, eff: 1, overclock: false },
 });
 
 export interface Toast { id: number; title: string; text: string; icon: string }

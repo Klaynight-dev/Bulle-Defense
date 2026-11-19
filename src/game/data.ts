@@ -431,6 +431,104 @@ export const TOWERS: Record<string, TowerDef> = {
        ['Jardin carnivore', 3800, 'Croque 5 bulles, cadence x2', t => { t.pierce = 5; t.rate *= .5; }]],
     ],
   },
+  res_uranium: {
+    name: "Foreuse d'Uranium", cost: 180, cat: 'logistique', desc: "Se pose près d'un gisement d'uranium. Extrait le minerai pour les centrales nucléaires.",
+    base: { mode: 'res_extract' },
+    paths: [
+      [['Forage profond', 220, 'Extraction +50 %', t => { t.resProdMul = (t.resProdMul ?? 1) * 1.5; }],
+       ['Double foret', 480, 'Extraction +60 %', t => { t.resProdMul = (t.resProdMul ?? 1) * 1.6; }],
+       ['Cœur enrichi', 950, 'Extraction x2', t => { t.resProdMul = (t.resProdMul ?? 1) * 2; }]],
+      [['Silo blindé', 160, 'Stockage +50 %', t => { t.resCapMul = (t.resCapMul ?? 1) * 1.5; }],
+       ['Convoyeur long', 320, 'Portée de câble +30 %', t => { t.resRangeMul = (t.resRangeMul ?? 1) * 1.3; }]],
+    ],
+  },
+  res_nuclear: {
+    name: 'Centrale Nucléaire', cost: 340, cat: 'logistique', desc: "Transforme l'uranium en électricité (45 MW). Relie-la par câble aux pylônes, Laser, Tesla, Radar...",
+    base: { mode: 'res_plant', range: 115 },
+    paths: [
+      [['Réacteur II', 420, 'Production +50 % MW', t => { t.resProdMul = (t.resProdMul ?? 1) * 1.5; }],
+       ['Fusion froide', 980, 'Production x2 MW', t => { t.resProdMul = (t.resProdMul ?? 1) * 2; }]],
+      [['Réseau haute tension', 240, 'Portée aura & câbles +35 %', t => { t.resRangeMul = (t.resRangeMul ?? 1) * 1.35; }],
+       ['Refroidissement', 520, 'Stockage uranium x2', t => { t.resCapMul = (t.resCapMul ?? 1) * 2; }]],
+    ],
+  },
+  res_pump: {
+    name: 'Pompe à Pétrole', cost: 160, cat: 'logistique', desc: "Se pose près d'un gisement de pétrole. Extrait le pétrole brut.",
+    base: { mode: 'res_extract' },
+    paths: [
+      [['Pompe haute pression', 200, 'Extraction +50 %', t => { t.resProdMul = (t.resProdMul ?? 1) * 1.5; }],
+       ['Forage offshore', 440, 'Extraction x2', t => { t.resProdMul = (t.resProdMul ?? 1) * 2; }]],
+      [['Cuve étendue', 150, 'Stockage +50 %', t => { t.resCapMul = (t.resCapMul ?? 1) * 1.5; }],
+       ['Oléoduc long', 280, 'Portée tuyau +30 %', t => { t.resRangeMul = (t.resRangeMul ?? 1) * 1.3; }]],
+    ],
+  },
+  res_fuel: {
+    name: 'Raffinerie Carburant', cost: 250, cat: 'logistique', desc: 'Raffine le pétrole en carburant pour Escadrille, Char lourd et Lance-flammes (+35 % si électrifiée).',
+    base: { mode: 'res_plant', range: 135 },
+    paths: [
+      [['Craquage catalytique', 280, 'Production +50 %', t => { t.resProdMul = (t.resProdMul ?? 1) * 1.5; }],
+       ['Super-raffinerie', 620, 'Production x2', t => { t.resProdMul = (t.resProdMul ?? 1) * 2; }]],
+      [['Citerne pressurisées', 200, 'Aura & portée +35 %', t => { t.resRangeMul = (t.resRangeMul ?? 1) * 1.35; }],
+       ['Réservoir géant', 380, 'Stockage x2', t => { t.resCapMul = (t.resCapMul ?? 1) * 2; }]],
+    ],
+  },
+  res_chem: {
+    name: 'Usine Chimique & Cryo', cost: 260, cat: 'logistique', desc: 'Produit les agents chimiques & cryo pour Glu, Cryo-tour et Canon à glace (+35 % si électrifiée).',
+    base: { mode: 'res_plant', range: 155 },
+    paths: [
+      [['Synthèse rapide', 290, 'Production +50 %', t => { t.resProdMul = (t.resProdMul ?? 1) * 1.5; }],
+       ['Complexe cryo', 650, 'Production x2', t => { t.resProdMul = (t.resProdMul ?? 1) * 2; }]],
+      [['Diffuseur large', 220, 'Aura & portée +35 %', t => { t.resRangeMul = (t.resRangeMul ?? 1) * 1.35; }],
+       ['Cuves azote', 390, 'Stockage x2', t => { t.resCapMul = (t.resCapMul ?? 1) * 2; }]],
+    ],
+  },
+  res_iron: {
+    name: 'Mine de Fer', cost: 140, cat: 'logistique', desc: "Se pose près d'un gisement de fer. Extrait le minerai pour les munitions.",
+    base: { mode: 'res_extract' },
+    paths: [
+      [['Excavatrice', 180, 'Extraction +50 %', t => { t.resProdMul = (t.resProdMul ?? 1) * 1.5; }],
+       ['Mine automatisée', 420, 'Extraction x2', t => { t.resProdMul = (t.resProdMul ?? 1) * 2; }]],
+      [['Wagonnets', 140, 'Stockage +50 %', t => { t.resCapMul = (t.resCapMul ?? 1) * 1.5; }],
+       ['Convoyeur acier', 260, 'Portée conduit +30 %', t => { t.resRangeMul = (t.resRangeMul ?? 1) * 1.3; }]],
+    ],
+  },
+  res_ammo: {
+    name: 'Usine à Munitions', cost: 220, cat: 'logistique', desc: 'Produit balles, obus et bombes pour les tours balistiques et Escadrille dans son aura (165 px).',
+    base: { mode: 'res_plant', range: 165 },
+    paths: [
+      [['Chaîne de montage', 260, 'Production +50 %', t => { t.resProdMul = (t.resProdMul ?? 1) * 1.5; }],
+       ['Arsenal complet', 580, 'Production x2', t => { t.resProdMul = (t.resProdMul ?? 1) * 2; }]],
+      [['Drones livreurs', 240, 'Aura de livraison +40 %', t => { t.resRangeMul = (t.resRangeMul ?? 1) * 1.4; }],
+       ['Dépôt blindé', 340, 'Stockage x2', t => { t.resCapMul = (t.resCapMul ?? 1) * 2; }]],
+    ],
+  },
+  res_runway: {
+    name: 'Piste de Décollage', cost: 240, cat: 'logistique', desc: "Indispensable pour faire voler l'Escadrille (point de pivot) dans son rayon (190 px).",
+    base: { mode: 'res_runway', range: 190 },
+    paths: [
+      [['Piste longue', 220, 'Rayon de contrôle +40 %', t => { t.resRangeMul = (t.resRangeMul ?? 1) * 1.4; }],
+       ['Tour de contrôle', 450, 'Rayon +50 % supplémentaire', t => { t.resRangeMul = (t.resRangeMul ?? 1) * 1.5; }]],
+      [['Balises nocturnes', 180, 'Rayon de contrôle +25 %', t => { t.resRangeMul = (t.resRangeMul ?? 1) * 1.25; }]],
+    ],
+  },
+  res_pylon: {
+    name: 'Pylône / Relais', cost: 60, cat: 'logistique', desc: "Étend le réseau de câbles électriques et alimente les tours dans son aura (110 px).",
+    base: { mode: 'res_relay', range: 110 },
+    paths: [
+      [['Haute tension', 110, 'Portée câble & aura +40 %', t => { t.resRangeMul = (t.resRangeMul ?? 1) * 1.4; }],
+       ['Relais géant', 260, 'Portée câble & aura +50 %', t => { t.resRangeMul = (t.resRangeMul ?? 1) * 1.5; }]],
+      [['Câblage renforcé', 90, 'Portée câble +25 %', t => { t.resRangeMul = (t.resRangeMul ?? 1) * 1.25; }]],
+    ],
+  },
+  res_battery: {
+    name: 'Batterie Industrielle', cost: 180, cat: 'logistique', desc: "Stocke l'excédent d'électricité (+300 MW·s) pour éviter les pannes de courant.",
+    base: { mode: 'res_battery' },
+    paths: [
+      [['Cellules lithium', 220, 'Capacité x2 (600 MW·s)', t => { t.resCapMul = (t.resCapMul ?? 1) * 2; }],
+       ['Supercondensateur', 480, 'Capacité x2.5 (1500 MW·s)', t => { t.resCapMul = (t.resCapMul ?? 1) * 2.5; }]],
+      [['Connecteur long', 140, 'Portée câble +35 %', t => { t.resRangeMul = (t.resRangeMul ?? 1) * 1.35; }]],
+    ],
+  },
 };
 // Super évolutions : 5e niveau de chaque voie, une seule tour de chaque type peut l'avoir par voie.
 const SUPER: Record<string, [Upgrade, Upgrade]> = {
@@ -485,9 +583,9 @@ const SUPER: Record<string, [Upgrade, Upgrade]> = {
   plante: [['Mâchoire primordiale', 15000, '+20 dégâts, x5 aux dirigeables', t => { t.dmg += 20; t.blimpMul = 5; }],
            ['Forêt vorace', 14000, 'Croque 10 bulles, cadence x2, +3 dégâts', t => { t.pierce = 10; t.rate *= .5; t.dmg += 3; }]],
 };
-for (const k in TOWERS) TOWERS[k].paths.forEach((p, i) => p.push(SUPER[k][i]));
+for (const k in TOWERS) if (SUPER[k]) TOWERS[k].paths.forEach((p, i) => p.push(SUPER[k][i]));
 export const TOWER_KEYS = Object.keys(TOWERS);
-export const CATS: [TowerDef['cat'], string][] = [['tir', 'Tir'], ['zone', 'Zone'], ['soutien', 'Soutien']];
+export const CATS: [TowerDef['cat'], string][] = [['tir', 'Tir'], ['zone', 'Zone'], ['soutien', 'Soutien'], ['logistique', 'Logistique']];
 // Touches physiques (e.code) : même position en AZERTY et QWERTY
 export const HOTKEYS = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9', 'Digit0', 'Minus',
   'KeyU', 'KeyI', 'KeyO', 'KeyG', 'KeyH', 'KeyJ', 'KeyK', 'KeyL', 'KeyB', 'KeyN', 'KeyV', 'KeyX', 'KeyC', 'KeyF'];
@@ -590,6 +688,7 @@ export const MODES: GameMode[] = [
   { k: 'eco',  name: 'Disette',      desc: 'Aucun bonus de fin de vague, mines et coffres interdits.', ban: ['mine', 'coffre'], noBonus: true },
   { k: 'hard', name: 'Sans retour',  desc: 'Impossible de vendre une tour. Les améliorations sont limitées au niveau 3.', noSell: true, maxTier: 3 },
   { k: 'fast', name: 'Turbo',        desc: 'Toutes les bulles vont 40 % plus vite.', fastBubbles: true },
+  { k: 'res',  name: 'Ressources',   desc: 'Mode logistique : exploite les gisements, construis des usines, tire des câbles et alimente tes tours !', money: 1100, resources: true },
 ];
 
 // Rang du joueur : l'XP gagnée à chaque vague débloque les tours.
@@ -597,6 +696,7 @@ export const TOWER_RANK: Record<string, number> = {
   mitra: 1, herisson: 1, glu: 2, disque: 2, roquette: 3, glacon: 3, givre: 4, arbalete: 4, sniper: 5, flamme: 5, mine: 6, ruche: 6,
   tesla: 7, usine: 7, char: 8, coffre: 8, mortier: 9, radar: 9, avion: 10, harpon: 11, laser: 12, vent: 13,
   plante: 3, ver: 5, navire: 6,
+  res_uranium: 1, res_nuclear: 1, res_pump: 1, res_fuel: 1, res_chem: 1, res_iron: 1, res_ammo: 1, res_runway: 1, res_pylon: 1, res_battery: 1,
 };
 export const xpFor = (r: number) => 100 * (r - 1) * r / 2;
 export const rankOf = (xp: number) => { let r = 1; while (xp >= xpFor(r + 1)) r++; return r; };
@@ -614,7 +714,7 @@ export const today = (d = new Date()) => Math.floor((d.getTime() - d.getTimezone
 export function dailyOf(day: number) {
   let s = day * 2654435761 % 2147483647 || 1;
   const rnd = () => (s = s * 16807 % 2147483647) / 2147483647;
-  const modes = MODES.map((_, i) => i).filter(i => MODES[i].k !== 'apoc'); // l'Apocalypse ne se gagne pas
+  const modes = MODES.map((_, i) => i).filter(i => MODES[i].k !== 'apoc' && !MODES[i].resources); // l'Apocalypse et Ressources ne sont pas dans le défi du jour
   // Facile ou Moyen seulement : le défi doit rester à la portée d'un joueur qui revient chaque jour
   return { mi: Math.floor(rnd() * MAPS.length), di: Math.floor(rnd() * 2), mode: modes[Math.floor(rnd() * modes.length)] };
 }

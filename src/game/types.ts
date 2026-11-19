@@ -1,7 +1,25 @@
 // Types partagés du jeu.
 export type Kind = 'sharp' | 'explo' | 'cold' | 'normal' | 'magic' | 'glue' | 'fire';
 export type Mode = 'proj' | 'burst' | 'ring' | 'pulse' | 'hitscan' | 'chain' | 'plane' | 'support' | 'income'
-  | 'factory' | 'mortar' | 'flame' | 'beam' | 'push' | 'drone' | 'bank';
+  | 'factory' | 'mortar' | 'flame' | 'beam' | 'push' | 'drone' | 'bank'
+  | 'res_extract' | 'res_plant' | 'res_relay' | 'res_battery' | 'res_runway';
+export type ResKind = 'uranium' | 'crude' | 'fuel' | 'iron' | 'ammo' | 'chem' | 'energy';
+export type DepositKind = 'uranium' | 'oil' | 'iron';
+export interface Deposit { k: DepositKind; x: number; y: number; r: number }
+export interface ResLink { a: number; b: number; k: ResKind; flow: number }
+export interface ResPacket { a: number; b: number; k: ResKind; p: number }
+export interface ResState {
+  deposits: Deposit[];
+  links: ResLink[];
+  packets: ResPacket[];
+  mwProd: number;
+  mwUse: number;
+  bat: number;
+  batMax: number;
+  eff: number;
+  overclock: boolean;
+  wiringFrom: number | null;
+}
 export type ProjSprite = number | 'spike' | 'blade' | 'fire' | 'glue' | 'disc' | 'bigdisc' | 'harpoon' | 'ice' | 'bolt';
 export type Pt = [number, number];
 
@@ -34,12 +52,18 @@ export interface Tower extends Stats {
   spots?: Spot[]; spotsR?: number; tx?: number; ty?: number;
   heat?: number; lastT?: number; beams?: Pt[]; beamT?: number; droneList?: Drone[]; bank?: number;
   disabledT?: number;
+  resBuf?: Partial<Record<ResKind, number>>;
+  resRunway?: boolean;
+  resProdMul?: number;
+  resRangeMul?: number;
+  resCapMul?: number;
+  resOverclock?: boolean;
 }
 export type Upgrade = [string, number, string, (t: Tower) => void];
 export type Terrain = 'herbe' | 'terre' | 'roche' | 'sable' | 'eau';
 export interface Zone { k: Terrain; c: [number, number, number][] } // tache de terrain : union de cercles [x, y, r]
 export interface TowerDef {
-  name: string; cost: number; desc: string; cat: 'tir' | 'zone' | 'soutien'; terrain?: Terrain; // terrain imposé
+  name: string; cost: number; desc: string; cat: 'tir' | 'zone' | 'soutien' | 'logistique'; terrain?: Terrain; // terrain imposé
   base: Partial<Stats> & { mode: Mode }; paths: [Upgrade[], Upgrade[]];
 }
 
@@ -52,7 +76,7 @@ export interface MapDef {
 export interface Diff { name: string; lives: number; money: number; cost: number; waves: number; sell: number; boss: number }
 export interface GameMode {
   k: string; name: string; desc: string; ban?: string[]; money?: number; noCash?: boolean; cashMul?: number; noBonus?: boolean;
-  noSell?: boolean; maxTier?: number; fastBubbles?: boolean;
+  noSell?: boolean; maxTier?: number; fastBubbles?: boolean; resources?: boolean;
 }
 export interface Group { t: string; c: number; camo?: boolean; rg?: boolean; fort?: boolean }
 export interface QueueItem { t: string; time: number; camo?: boolean; rg?: boolean; fort?: boolean; p: number }
@@ -98,6 +122,7 @@ export interface Game {
   bg: HTMLCanvasElement; aim: Tower | null; leaked: number;
   xp0: number; daily: number; // XP au lancement (bilan de fin de partie) ; jour du défi relevé, 0 hors défi
   perks: string[]; pick: string[] | null; tok0: number; // bonus de vague pris ; choix en attente ; jetons au lancement
+  res?: ResState;
 }
 // Bonus cumulés d'une partie : laboratoire (permanent) + bonus de vague.
 export interface Bonus { rate: number; range: number; pierce: number; cash: number; cost: number; bonus: number; blimp: number }
