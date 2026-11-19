@@ -5,7 +5,7 @@ import {
   QUEST_TOK, QUEST_XP, QUESTS, TAU, TOWER_KEYS, TOWER_RANK, TOWERS, TRAPS, W,
   buildQueue, dailyOf, dailyXp, isBossWave, mastLvl, pathDist, posAt, pt, questsOf, rankOf, regrowNext, terrainOk, today,
 } from './data';
-import { blimpSprite, bubbleSprite, buildBg, drawPlane, drawTower, ghostTower, setMarks } from './render';
+import { blimpSprite, bubbleSprite, buildBg, drawPlane, drawTower, ghostTower, setMarks, shotSprite } from './render';
 import { botAct, botPerk } from './bot';
 import type { Bonus, Enemy, Fx, FxKind, Game, Kind, Profile, QuestKey, Shot, ShotOpts, Stats2, Tower, Trap } from './types';
 import { toast, ui, type MenuKind } from './ui.svelte';
@@ -352,6 +352,8 @@ function near(x: number, y: number, r: number, cb: (e: Enemy) => void) {
   for (let cy = gy(y - r), y1 = gy(y + r); cy <= y1; cy++)
     for (let cx = gx(x - r), x1 = gx(x + r); cx <= x1; cx++) for (const e of grid[cy * GW + cx]) cb(e);
 }
+// Tampons réutilisés entre les tirs pour éviter les allocations dans la boucle chaude.
+const seenIds = new Set<number>(), tmpEnemies: Enemy[] = [], beamHits: [number, Enemy][] = [];
 
 // ---------- Tours ----------
 function makeTower(type: string, x: number, y: number): Tower {
@@ -421,7 +423,7 @@ function applyBuffs() {
       if (r.bRange) t.bf.range = Math.max(t.bf.range, r.bRange);
       if (r.bDmg) t.bf.dmg = Math.max(t.bf.dmg, r.bDmg);
     }
-    if (r.decamo) for (const e of S.enemies) if (e.camo && (e.x - r.x) ** 2 + (e.y - r.y) ** 2 < R2) e.camo = false;
+    if (r.decamo) near(r.x, r.y, r.range + 60, e => { if (e.camo && (e.x - r.x) ** 2 + (e.y - r.y) ** 2 < R2) e.camo = false; });
   }
 }
 function target(t: Tower, x: number, y: number, R: number, filter?: (e: Enemy) => boolean, prio = t.prio): Enemy | null {
@@ -508,20 +510,27 @@ function towerAct(t: Tower, dt: number) {
     if (!target(t, t.x, t.y, R)) return;
     t.cd = eRate(t);
     let n = 0;
-    for (const e of S.enemies) {
-      if (!e.alive || n >= 60 || (e.x - t.x) ** 2 + (e.y - t.y) ** 2 >= (R + BT[e.t].r) ** 2 || !hit(e, eDmg(t), eKind(t), t, t.blimpMul)) continue;
+    near(t.x, t.y, R + 60, e => {
+      if (!e.alive || n >= 60) return;
+      const lim = R + BT[e.t].r;
+      if ((e.x - t.x) ** 2 + (e.y - t.y) ** 2 >= lim * lim || !hit(e, eDmg(t), eKind(t), t, t.blimpMul)) return;
       n++;
       if (t.stun && e.alive && !BT[e.t].blimp) e.stunT = Math.max(e.stunT, t.stun);
-    }
+    });
     if (t.type === 'ver') { fx({ k: 'ring', x: t.x, y: t.y, r: R, t: .3, c: '#c9a46a', fill: 'rgba(217,178,106,.22)' }); play('boom', .25, .2); }
     else fx({ k: 'ring', x: t.x, y: t.y, r: R, t: .25, c: '#ff8a2a', fill: 'rgba(255,120,30,.18)' });
   } else if (t.mode === 'pulse') {
-    const ok = (e: Enemy) => e.alive && e.frz <= 0 && e.d > 8 && !BT[e.t].boss && (e.x - t.x) ** 2 + (e.y - t.y) ** 2 < (R + BT[e.t].r) ** 2 &&
-      (BT[e.t].blimp ? t.deep : t.deep || !BT[e.t].immune.includes('cold'));
-    const list = S.enemies.filter(ok).slice(0, ePierce(t));
-    if (!list.length) return;
+    const cap = ePierce(t);
+    tmpEnemies.length = 0;
+    near(t.x, t.y, R + 60, e => {
+      if (tmpEnemies.length >= cap || !e.alive || e.frz > 0 || e.d <= 8 || BT[e.t].boss) return;
+      const lim = R + BT[e.t].r;
+      if ((e.x - t.x) ** 2 + (e.y - t.y) ** 2 >= lim * lim) return;
+      if (BT[e.t].blimp ? t.deep : t.deep || !BT[e.t].immune.includes('cold')) tmpEnemies.push(e);
+    });
+    if (!tmpEnemies.length) return;
     t.cd = eRate(t);
-    for (const e of list) {
+    for (const e of tmpEnemies) {
       if (BT[e.t].blimp) { e.slowT = 2; e.slowF = .55; hit(e, eDmg(t), 'normal', t); continue; }
       hit(e, eDmg(t), t.deep ? 'normal' : 'cold', t);
       e.frz = t.freeze; e.chill = t.chill;
@@ -532,11 +541,11 @@ function towerAct(t: Tower, dt: number) {
     let e = target(t, t.x, t.y, R);
     if (!e) return;
     t.cd = eRate(t); t.ang = Math.atan2(e.y - t.y, e.x - t.x);
-    const done = new Set<number>();
+    seenIds.clear();
     for (let k = 0; k < ePierce(t) && e; k++) {
       fx({ k: 'line', x: t.x + Math.cos(t.ang) * 20, y: t.y + Math.sin(t.ang) * 20, x2: e.x, y2: e.y, t: .09, c: t.type === 'plante' ? '#7ad84a' : '#fff3b0' });
-      done.add(e.id); hit(e, eDmg(t), eKind(t), t, t.blimpMul);
-      e = k + 1 < ePierce(t) ? target(t, t.x, t.y, R, x => !done.has(x.id)) : null;
+      seenIds.add(e.id); hit(e, eDmg(t), eKind(t), t, t.blimpMul);
+      e = k + 1 < ePierce(t) ? target(t, t.x, t.y, R, x => !seenIds.has(x.id)) : null;
     }
     play(t.snd ?? 'snipe', .4, .08);
   } else if (t.mode === 'factory') {
@@ -550,48 +559,57 @@ function towerAct(t: Tower, dt: number) {
     const e = target(t, t.x, t.y, R);
     if (!e) return;
     t.cd = eRate(t); t.ang = Math.atan2(e.y - t.y, e.x - t.x);
+    const cap = ePierce(t), camo = eCamo(t);
     let n = 0;
-    for (const o of S.enemies) {
-      if (n >= ePierce(t) || !o.alive || (o.camo && !eCamo(t))) continue;
-      const dx = o.x - t.x, dy = o.y - t.y, dd = Math.hypot(dx, dy);
-      if (dd > R + BT[o.t].r) continue;
+    near(t.x, t.y, R + 60, o => {
+      if (n >= cap || !o.alive || (o.camo && !camo)) return;
+      const dx = o.x - t.x, dy = o.y - t.y, dd2 = dx * dx + dy * dy, lim = R + BT[o.t].r;
+      if (dd2 > lim * lim) return;
       const da = Math.abs(((Math.atan2(dy, dx) - t.ang + Math.PI * 3) % TAU) - Math.PI);
-      if (da > t.cone && dd > 22) continue;
+      if (da > t.cone && dd2 > 484) return;
       if (hit(o, eDmg(t), eKind(t), t, t.blimpMul)) { n++; if (t.burn && o.alive) burn(o, t.burn, t); }
-    }
+    });
     for (let i = 0; i < 5 && S.parts.length < (OPT.parts ? 400 : 0); i++) {
       const a = t.ang + (Math.random() - .5) * t.cone * 2, v = 170 + Math.random() * 130;
       S.parts.push({ x: t.x + Math.cos(t.ang) * 20, y: t.y + Math.sin(t.ang) * 20, vx: Math.cos(a) * v, vy: Math.sin(a) * v, t: R / v, c: ['#ffe27a', '#ffa21a', '#ff5a1a'][i % 3], sz: 8 });
     }
     play('rocket', .12, .3);
   } else if (t.mode === 'beam') {
-    const used = new Set<number>();
+    seenIds.clear();
     t.beams = [];
+    const camo = eCamo(t);
     for (let k = 0; k < (t.multi || 1); k++) {
-      const e = target(t, t.x, t.y, R, x => !used.has(x.id));
+      const e = target(t, t.x, t.y, R, x => !seenIds.has(x.id));
       if (!e) break;
-      used.add(e.id);
+      seenIds.add(e.id);
       if (k === 0) { t.heat = e.id === t.lastT ? Math.min(t.heatMax, (t.heat || 0) + eRate(t) * 1.5) : 0; t.lastT = e.id; t.ang = Math.atan2(e.y - t.y, e.x - t.x); }
-      const a = Math.atan2(e.y - t.y, e.x - t.x), cx = Math.cos(a), cy = Math.sin(a), L = R + 10, hits: [number, Enemy][] = [];
-      for (const o of S.enemies) {
-        if (!o.alive || (o.camo && !eCamo(t))) continue;
+      const a = Math.atan2(e.y - t.y, e.x - t.x), cx = Math.cos(a), cy = Math.sin(a), L = R + 10;
+      beamHits.length = 0;
+      near(t.x, t.y, L + 60, o => {
+        if (!o.alive || (o.camo && !camo)) return;
         const dx = o.x - t.x, dy = o.y - t.y, al = dx * cx + dy * cy;
-        if (al >= 0 && al <= L && Math.abs(dx * cy - dy * cx) < BT[o.t].r + 4) hits.push([al, o]);
-      }
-      hits.sort((p, q) => p[0] - q[0]);
-      const dmg = Math.max(1, Math.floor(eDmg(t) * (1 + (t.heat || 0))));
-      for (const [, o] of hits.slice(0, ePierce(t))) hit(o, dmg, eKind(t), t, t.blimpMul);
+        if (al >= 0 && al <= L && Math.abs(dx * cy - dy * cx) < BT[o.t].r + 4) beamHits.push([al, o]);
+      });
+      beamHits.sort((p, q) => p[0] - q[0]);
+      const dmg = Math.max(1, Math.floor(eDmg(t) * (1 + (t.heat || 0)))), cap = Math.min(beamHits.length, ePierce(t));
+      for (let i = 0; i < cap; i++) hit(beamHits[i][1], dmg, eKind(t), t, t.blimpMul);
       t.beams.push([t.x + cx * L, t.y + cy * L]);
     }
     if (!t.beams.length) { t.heat = 0; return; }
     t.cd = eRate(t); t.beamT = .2;
     play('zap', .1, .35);
   } else if (t.mode === 'push') {
-    const ok = (e: Enemy) => e.alive && e.d > 8 && !BT[e.t].boss && (e.x - t.x) ** 2 + (e.y - t.y) ** 2 < (R + BT[e.t].r) ** 2 && (BT[e.t].blimp ? t.pushB : e.pushed < 8);
-    const list = S.enemies.filter(ok).slice(0, ePierce(t));
-    if (!list.length) return;
+    const cap = ePierce(t);
+    tmpEnemies.length = 0;
+    near(t.x, t.y, R + 60, e => {
+      if (tmpEnemies.length >= cap || !e.alive || e.d <= 8 || BT[e.t].boss) return;
+      const lim = R + BT[e.t].r;
+      if ((e.x - t.x) ** 2 + (e.y - t.y) ** 2 >= lim * lim) return;
+      if (BT[e.t].blimp ? t.pushB : e.pushed < 8) tmpEnemies.push(e);
+    });
+    if (!tmpEnemies.length) return;
     t.cd = eRate(t);
-    for (const e of list) {
+    for (const e of tmpEnemies) {
       if (BT[e.t].blimp) { e.d = Math.max(0, e.d - 15); posAt(S.m.P[e.p], e.d, e); continue; }
       e.d = Math.max(0, e.d - t.push); e.pushed++; // plafond de 8 poussées : évite de bloquer une bulle à l'infini
       if (t.strip) { e.camo = false; e.rg = null; }
@@ -604,12 +622,18 @@ function towerAct(t: Tower, dt: number) {
     let cur = target(t, t.x, t.y, R);
     if (!cur) return;
     t.cd = eRate(t);
-    const pts: [number, number][] = [[t.x, t.y - 14]], done = new Set<number>();
+    const pts: [number, number][] = [[t.x, t.y - 14]];
+    seenIds.clear();
     for (let k = 0; k < ePierce(t) && cur; k++) {
-      pts.push([cur.x, cur.y]); done.add(cur.id);
+      pts.push([cur.x, cur.y]); seenIds.add(cur.id);
       hit(cur, eDmg(t), 'magic', t, t.blimpMul);
       let nb: Enemy | null = null, nd = 95 * 95;
-      for (const o of S.enemies) { if (!o.alive || done.has(o.id) || o.phase > 0) continue; const dd = (o.x - cur.x) ** 2 + (o.y - cur.y) ** 2; if (dd < nd) { nd = dd; nb = o; } }
+      const cx = cur.x, cy = cur.y;
+      near(cx, cy, 155, o => {
+        if (!o.alive || seenIds.has(o.id) || o.phase > 0) return;
+        const dd = (o.x - cx) ** 2 + (o.y - cy) ** 2;
+        if (dd < nd) { nd = dd; nb = o; }
+      });
       cur = nb;
     }
     fx({ k: 'zap', pts, t: .14 });
@@ -999,7 +1023,8 @@ function update(dt: number) {
     if (s.homing) {
       if (!s.tgt || !s.tgt.alive) {
         let nd = 1e9; s.tgt = null;
-        for (const e of S.enemies) { if (!e.alive || e.phase > 0) continue; const dd = (e.x - s.x) ** 2 + (e.y - s.y) ** 2; if (dd < nd) { nd = dd; s.tgt = e; } }
+        near(s.x, s.y, 240, e => { if (!e.alive || e.phase > 0) return; const dd = (e.x - s.x) ** 2 + (e.y - s.y) ** 2; if (dd < nd) { nd = dd; s.tgt = e; } });
+        if (!s.tgt) for (const e of S.enemies) { if (!e.alive || e.phase > 0) continue; const dd = (e.x - s.x) ** 2 + (e.y - s.y) ** 2; if (dd < nd) { nd = dd; s.tgt = e; } }
       }
       if (s.tgt) {
         const want = Math.atan2(s.tgt.y - s.y, s.tgt.x - s.x);
@@ -1044,7 +1069,7 @@ function collide(s: Shot, e: Enemy) {
   if (s.life <= 0 || !e.alive || s.hits?.has(e.id) || e.phase > 0) return;
   const rr = BT[e.t].r + s.rad;
   if ((e.x - s.x) ** 2 + (e.y - s.y) ** 2 > rr * rr) return;
-  (s.hits ??= new Set()).add(e.id);
+  if (s.pierce > 1) (s.hits ??= new Set()).add(e.id);
   if (s.glue) {
     const g = s.glue;
     applyGlue(e, g.glueT, g.glueF, g.acid, g.glueBlimp, g);
@@ -1302,28 +1327,10 @@ function draw(now: number) {
 function drawShot(g: CanvasRenderingContext2D, s: Shot) {
   const k = s.spr;
   if (typeof k === 'number') { spr(g, k, s.x, s.y, s.rot + Math.PI / 2, k >= 252 && k <= 253 ? .55 : .5); return; }
-  g.save(); g.translate(s.x, s.y); g.rotate(s.rot);
-  if (k === 'glue') { g.fillStyle = '#7ad84a'; g.beginPath(); g.arc(0, 0, 5, 0, TAU); g.fill(); g.strokeStyle = '#3d7a1f'; g.lineWidth = 1.5; g.stroke(); }
-  else if (k === 'fire') { g.restore(); spr(g, 297, s.x, s.y, s.rot + Math.PI / 2, .35); return; }
-  else if (k === 'disc' || k === 'bigdisc') {
-    const r = k === 'disc' ? 7 : 22;
-    g.fillStyle = s.kind === 'normal' ? '#d8433a' : '#c9d2da'; g.beginPath(); g.arc(0, 0, r, 0, TAU); g.fill();
-    g.strokeStyle = '#333'; g.lineWidth = 1.5; g.stroke();
-    g.fillStyle = '#333'; g.beginPath(); g.arc(0, 0, r * .3, 0, TAU); g.fill(); g.fillStyle = '#fff'; g.fillRect(r * .4, -1, r * .5, 2);
-  } else if (k === 'harpoon' || k === 'bolt') {
-    g.strokeStyle = k === 'bolt' ? '#5a3a1a' : '#6b4a2b'; g.lineWidth = k === 'bolt' ? 2.5 : 3;
-    g.beginPath(); g.moveTo(k === 'bolt' ? -12 : -18, 0); g.lineTo(6, 0); g.stroke();
-    g.fillStyle = '#cfd8e0'; g.beginPath(); g.moveTo(14, 0); g.lineTo(4, -5); g.lineTo(4, 5); g.fill();
-    if (k === 'bolt') { g.fillStyle = '#e04a3a'; g.fillRect(-13, -3, 4, 6); }
-  } else if (k === 'ice') {
-    g.fillStyle = '#c8f2ff'; g.strokeStyle = '#4ab8e0'; g.lineWidth = 1.5;
-    g.beginPath(); g.moveTo(9, 0); g.lineTo(0, -4); g.lineTo(-7, 0); g.lineTo(0, 4); g.closePath(); g.fill(); g.stroke();
-  } else {
-    g.fillStyle = k === 'blade' ? '#dfe6ee' : '#3b3b42';
-    g.beginPath(); g.moveTo(8, 0); g.lineTo(-5, -3); g.lineTo(-5, 3); g.closePath(); g.fill();
-    if (k === 'blade') { g.strokeStyle = '#6c7884'; g.lineWidth = 1; g.stroke(); }
-  }
-  g.restore();
+  if (k === 'fire') { spr(g, 297, s.x, s.y, s.rot + Math.PI / 2, .35); return; }
+  const c = shotSprite(k, s.kind), hw = c.width / 2, hh = c.height / 2;
+  if (!s.rot || k === 'glue') { g.drawImage(c, s.x - hw, s.y - hh); return; }
+  g.save(); g.translate(s.x, s.y); g.rotate(s.rot); g.drawImage(c, -hw, -hh); g.restore();
 }
 function drawFx(g: CanvasRenderingContext2D) {
   for (const f of S.fx) {
