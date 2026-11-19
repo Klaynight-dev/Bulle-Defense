@@ -266,8 +266,8 @@ function hit(e: Enemy, dmg: number, kind: Kind | undefined, src: Tower | null, b
     if (BT[e.t].boss === 4 && e.alive && e.maxHp > 0) {
       const pctHp = e.hp / e.maxHp;
       const th = pctHp <= .25 ? 3 : pctHp <= .5 ? 2 : pctHp <= .75 ? 1 : 0;
-      if (th > e.phase) {
-        e.phase = th;
+      if (th > (e.emp ?? 0)) {
+        e.emp = th;
         fx({ k: 'ring', x: e.x, y: e.y, r: 280, t: .7, c: '#ff3366', fill: 'rgba(255,50,100,.25)' });
         floatTxt(e.x, e.y - 35, th === 3 ? 'SURCHARGE CRITIQUE !' : 'RIPOSTE IEM !', '#ff3366', 1.8, true);
         play('bigboom', .8); kick(12);
@@ -312,7 +312,7 @@ function popEnemy(e: Enemy, src: Tower | null) {
   const sp = B.blimp ? 16 : 7;
   const kid = (k: string) => B.boss ? soft(k) : k;
   for (let i = 1; i < B.kids.length; i++) spawn(kid(B.kids[i]), e.p, e.d - sp * i, e.camo, e.rg);
-  e.t = kid(B.kids[0]); e.hp = e.maxHp = BT[e.t].hp; e.fort = false; e.phase = 0; e.shield = 0; e.bossT = 0;
+  e.t = kid(B.kids[0]); e.hp = e.maxHp = Math.round(BT[e.t].hp * (BT[e.t].boss ? S.D.boss : 1)); e.fort = false; e.phase = 0; e.emp = 0; e.shield = 0; e.bossT = 0;
 }
 const t2col = (t: string) => t === 'rainbow' ? ['#ff3b3b', '#ffe23b', '#3bd15a', '#2f8ae6'][Math.random() * 4 | 0] : t === 'zebra' ? (Math.random() < .5 ? '#111' : '#fff') : BT[t].c;
 let lastBlock = 0;
@@ -459,6 +459,7 @@ function towerShot(t: Tower, ang: number, extra: Partial<ShotOpts> = {}) {
 function towerAct(t: Tower, dt: number) {
   if (t.disabledT && t.disabledT > 0) {
     t.disabledT -= dt;
+    t.beamT = 0; t.heat = 0;
     if (t.disabledT <= 0) {
       t.disabledT = 0;
       floatTxt(t.x, t.y - 15, 'RÉACTIVÉE', '#7ad84a', 1.1);

@@ -62,7 +62,7 @@ export interface Enemy {
   frz: number; hard: boolean; chill: boolean; slowT: number; slowF: number;
   glueT: number; glueF: number; acid: number; acidT: number; glueSrc: Tower | null;
   burnT: number; burnC: number; burnSrc: Tower | null; stunT: number; pushed: number; x: number; y: number; a: number;
-  fort: boolean; maxHp: number; bossT: number; shield: number; phase: number;
+  fort: boolean; maxHp: number; bossT: number; shield: number; phase: number; emp?: number;
 }
 export interface Orbit { cx: number; cy: number; r: number; a0: number; dir: number; T: number; loops?: number }
 export interface Shot {
