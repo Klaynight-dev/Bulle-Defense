@@ -1,5 +1,5 @@
 // Dessin hors état de partie : sprites pré-rendus des bulles, décor des cartes, tours, icônes.
-import { ctx2d, mkCanvas, spr, tile } from './assets';
+import { ctx2d, loadedImg, mkCanvas, spr, tile } from './assets';
 import { BT, H, MAPS, TAU, TOWERS, W, pathDist } from './data';
 import { TDEF, type MapDef, type Tower } from './types';
 
@@ -167,7 +167,7 @@ const TV: Record<string, Look> = {
   navire: {}, ver: { fixed: true }, plante: {},
   res_uranium: { fixed: true }, res_nuclear: { fixed: true }, res_pump: { fixed: true }, res_fuel: { fixed: true },
   res_chem: { fixed: true }, res_iron: { fixed: true }, res_ammo: { fixed: true }, res_runway: { fixed: true },
-  res_pylon: { fixed: true }, res_battery: { fixed: true },
+  res_pylon: { fixed: true }, res_battery: { fixed: true }, res_hq: { fixed: true }, res_depot: { fixed: true },
 };
 
 // Tourelles dessinées à la main (même style plat que la planche Kenney), canon vers le haut, centrées sur 64x64.
@@ -178,8 +178,10 @@ const circ = (g: G, x: number, y: number, r: number) => { g.beginPath(); g.arc(x
 const rect = (g: G, x: number, y: number, w: number, h: number, r = 3) => { g.beginPath(); g.roundRect(x, y, w, h, r); };
 const poly = (g: G, n: number, r: number, rot = 0, x = 0, y = 0) => { g.beginPath(); for (let i = 0; i < n; i++) { const a = rot + i * TAU / n; g.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r); } g.closePath(); };
 const shine = (g: G, x: number, y: number, r: number) => { g.beginPath(); g.ellipse(x - r * .35, y - r * .4, r * .32, r * .17, -.6, 0, TAU); g.fillStyle = 'rgba(255,255,255,.4)'; g.fill(); };
-const TOP: Record<string, (g: G) => void> = {
-  navire: g => {
+const TOP: Record<string, (g: G, v?: string) => void> = {
+  navire: (g, v) => {
+    const im = v && loadedImg(v);
+    if (im) { g.drawImage(im, -17, -29, 34, 58); return; } // sprite Kenney (Pirate Pack) ; le tracé ci-dessous sert pendant le chargement
     g.beginPath(); g.moveTo(0, -29); g.quadraticCurveTo(16, -12, 13, 19); g.lineTo(-13, 19); g.quadraticCurveTo(-16, -12, 0, -29); g.closePath(); fill(g, '#8a5a2b', '#3a2614');
     rect(g, -9, -8, 18, 20, 3); fill(g, '#d9c08a', '#6b4a2b', 1.5);
     for (const x of [-5, 5]) { rect(g, x - 2.5, -22, 5, 14, 2); fill(g, '#3b3b42'); }
@@ -313,10 +315,26 @@ const TOP: Record<string, (g: G) => void> = {
     for (let y = -8; y <= 6; y += 7) { rect(g, -8, y, 16, 4, 1); fill(g, '#4ade80', '', 0); }
   },
 };
+// Bâtiments logistiques : sprites Kenney (Sci-Fi RTS) ; le tracé à la main reste en secours le temps du chargement.
+const RTS: Record<string, string> = {'res_uranium': 'rts01', 'res_iron': 'rts02', 'res_pump': 'rts03', 'res_nuclear': 'rts05', 'res_ammo': 'rts06', 'res_fuel': 'rts07', 'res_hq': 'rts10', 'res_chem': 'rts11', 'res_pylon': 'rts12', 'res_depot': 'rts14', 'res_battery': 'rts15'};
+for (const [type, key] of Object.entries(RTS)) {
+  const old = TOP[type];
+  TOP[type] = (g, v) => {
+    const im = v === key && loadedImg(key);
+    if (im) { g.drawImage(im, -26, -26, 52, 52); return; }
+    if (old) old(g); else { rect(g, -18, -18, 36, 36, 5); fill(g, '#475569', '#1e293b'); }
+  };
+}
 const topCache: Record<string, HTMLCanvasElement> = {};
-function drawTop(g: G, type: string, x: number, y: number, ang: number, s: number) {
-  let c = topCache[type];
-  if (!c) { c = topCache[type] = mkCanvas(64, 64); const q = ctx2d(c); q.translate(32, 32); q.lineJoin = 'round'; q.lineCap = 'round'; TOP[type](q); }
+// Sprites pré-rendus en double résolution (128 px pour 64 px affichés) : nets même quand la tour grossit avec ses améliorations.
+// `variant` : image à utiliser (navire) ; pas gardé en cache tant qu'elle n'est pas chargée.
+function drawTop(g: G, type: string, x: number, y: number, ang: number, s: number, variant = '') {
+  const key = type + variant;
+  let c = topCache[key];
+  if (!c) {
+    c = mkCanvas(128, 128); const q = ctx2d(c); q.scale(2, 2); q.translate(32, 32); q.lineJoin = 'round'; q.lineCap = 'round'; TOP[type](q, variant);
+    if (!variant || loadedImg(variant)) topCache[key] = c;
+  }
   const d = 64 * s, h = 32 * s;
   if (!ang) { g.drawImage(c, x - h, y - h, d, d); return; }
   g.save(); g.translate(x, y); g.rotate(ang); g.drawImage(c, -h, -h, d, d); g.restore();
@@ -352,7 +370,7 @@ export function drawTower(g: CanvasRenderingContext2D, t: Tower, x: number, y: n
       for (let i = 0; i < n; i++) { g.rotate(TAU / n); g.beginPath(); g.moveTo(14 * s, -3); g.lineTo(26 * s, 0); g.lineTo(14 * s, 3); g.fill(); }
       g.restore();
       drawTop(g, t.type, x, y, tm, s);
-    } else if (TOP[t.type]) drawTop(g, t.type, x, y, v.fixed ? 0 : t.ang + Math.PI / 2, s);
+    } else if (TOP[t.type]) drawTop(g, t.type, x, y, v.fixed ? 0 : t.ang + Math.PI / 2, s, t.type === 'navire' ? 'ship' + (lvl >= 4 ? 3 : lvl >= 2 ? 2 : 1) : RTS[t.type] ?? '');
     else if (v.top) {
       let top = v.top;
       if (t.type === 'roquette' && t.homing) top = 206;

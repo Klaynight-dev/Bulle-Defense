@@ -23,7 +23,7 @@
     upState,
     withdraw,
   } from "../game/engine";
-  import { RES_BUILDING, RES_META, TOWER_RES_REQ } from "../game/resources";
+  import { RES_BUILDING, RES_META, TOWER_RES_REQ, canPayRes, upgradeResCost } from "../game/resources";
   import type { ResKind } from "../game/types";
   import { ic } from "../game/icons";
   import { ui } from "../game/ui.svelte";
@@ -62,6 +62,8 @@
         name: u?.[0] ?? "",
         desc: u?.[2] ?? "",
         cost: u ? priceOf(u[1]) : 0,
+        res: u ? Object.entries(upgradeResCost(g, t, p)).map(([k, n]) => `${n} ${RES_META[k as ResKind].short}`).join(' ') : '',
+        resOk: !u || canPayRes(g, upgradeResCost(g, t, p)),
       };
     });
     const prio =
@@ -175,7 +177,7 @@
       {#each v.ups as u (u.p)}
         <button
           class="up p{u.p}"
-          disabled={!!u.state || ui.money < u.cost}
+          disabled={!!u.state || ui.money < u.cost || !u.resOk}
           onclick={() => buyUpgrade(v.t, u.p)}
           title="Touche {u.p ? '.' : ','}"
         >
@@ -197,7 +199,7 @@
           {:else}<b
               >{#if u.level === 4}Super évolution :
               {/if}{u.name}</b
-            ><small>{u.desc}</small><span class="c">{u.cost} $</span>{/if}
+            ><small>{u.desc}</small><span class="c">{u.cost} $</span>{#if u.res}<small style:color={u.resOk ? null : '#f87171'}>Stock requis : {u.res}</small>{/if}{/if}
         </button>
       {/each}
     </div>

@@ -19,7 +19,7 @@ export const ui = $state({
   hint: '',  // conseil de prise en main affiché sur le terrain (vide : rien)
   resMode: false,
   wiring: false,
-  resGrid: { mwProd: 0, mwUse: 0, bat: 0, batMax: 0, eff: 1, overclock: false },
+  resGrid: { mwProd: 0, mwUse: 0, bat: 0, batMax: 0, eff: 1, overclock: false, stock: {} as Record<string, number>, cap: 0 },
 });
 
 export interface Toast { id: number; title: string; text: string; icon: string }

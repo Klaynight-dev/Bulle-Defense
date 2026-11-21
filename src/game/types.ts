@@ -2,7 +2,7 @@
 export type Kind = 'sharp' | 'explo' | 'cold' | 'normal' | 'magic' | 'glue' | 'fire';
 export type Mode = 'proj' | 'burst' | 'ring' | 'pulse' | 'hitscan' | 'chain' | 'plane' | 'support' | 'income'
   | 'factory' | 'mortar' | 'flame' | 'beam' | 'push' | 'drone' | 'bank'
-  | 'res_extract' | 'res_plant' | 'res_relay' | 'res_battery' | 'res_runway';
+  | 'res_extract' | 'res_plant' | 'res_relay' | 'res_battery' | 'res_runway' | 'res_storage';
 export type ResKind = 'uranium' | 'crude' | 'fuel' | 'iron' | 'ammo' | 'chem' | 'energy';
 export type DepositKind = 'uranium' | 'oil' | 'iron';
 export interface Deposit { k: DepositKind; x: number; y: number; r: number }
@@ -19,6 +19,7 @@ export interface ResState {
   eff: number;
   overclock: boolean;
   wiringFrom: number | null;
+  stock: Partial<Record<ResKind, number>>; // réserve commune des QG et dépôts : sert à payer les améliorations
 }
 export type ProjSprite = number | 'spike' | 'blade' | 'fire' | 'glue' | 'disc' | 'bigdisc' | 'harpoon' | 'ice' | 'bolt';
 export type Pt = [number, number];
@@ -67,7 +68,7 @@ export interface TowerDef {
   base: Partial<Stats> & { mode: Mode }; paths: [Upgrade[], Upgrade[]];
 }
 
-export interface Path { pts: Pt[]; seg: number[]; len: number }
+export interface Path { pts: Pt[]; seg: number[]; ang: number[]; inv: number[]; len: number }
 export interface Decor { x: number; y: number; s: number; n: number; rot: number; r: number }
 export interface MapDef {
   name: string; level: string; ground: number; road: number; edge: string; decor: number[];

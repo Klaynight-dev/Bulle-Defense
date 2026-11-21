@@ -7,8 +7,8 @@ import {
 } from './data';
 import { blimpSprite, bubbleSprite, buildBg, drawPlane, drawTower, ghostTower, setMarks, shotSprite } from './render';
 import {
-  canPlaceRes, drawDeposits, drawResOverlay, initResState, initTowerRes,
-  removeLinksOf, resCanFire, resConsume, resRateMul, stepResources, toggleLink,
+  canPayRes, canPlaceRes, drawDeposits, drawResOverlay, initResState, initTowerRes,
+  payRes, removeLinksOf, resCanFire, resConsume, resRateMul, stepResources, storageCap, toggleLink, upgradeResCost,
 } from './resources';
 import { botAct, botPerk } from './bot';
 import type { Bonus, Enemy, Fx, FxKind, Game, Kind, Profile, QuestKey, ResKind, ResLink, Shot, ShotOpts, Stats2, Tower, Trap } from './types';
@@ -163,7 +163,7 @@ function sync() {
     ui.resGrid = {
       mwProd: S.res.mwProd, mwUse: S.res.mwUse,
       bat: Math.round(S.res.bat), batMax: S.res.batMax,
-      eff: S.res.eff, overclock: S.res.overclock,
+      eff: S.res.eff, overclock: S.res.overclock, stock: S.res.stock, cap: Math.round(storageCap(S)),
     };
   }
   hint();
@@ -211,11 +211,11 @@ export function saveGame() {
   if (!active || S.over || S.MD.k === 'apoc') return;
   store.set('bd2-save', { mi: S.mi, di: S.di, mode: S.mode, daily: S.daily, money: S.money, lives: S.lives, wave: S.wave, freeplay: S.freeplay, pops: S.pops, leaked: S.leaked, perks: S.perks, pick: S.pick,
     resLinks: S.res?.links.map(l => ({ a: S.towers.findIndex(t => t.id === l.a), b: S.towers.findIndex(t => t.id === l.b), k: l.k })),
-    resBat: S.res?.bat, resOc: S.res?.overclock,
+    resBat: S.res?.bat, resOc: S.res?.overclock, resStock: S.res?.stock,
     towers: S.towers.map(t => ({ type: t.type, x: t.x, y: t.y, up: t.up, prio: t.prio, spent: t.spent, pops: t.pops, dealt: Math.round(t.dealt), tx: t.tx, ty: t.ty, bank: t.bank, resBuf: t.resBuf })) });
 }
 interface SavedTower { type: string; x: number; y: number; up: [number, number]; prio: number; spent: number; pops: number; dealt?: number; tx?: number; ty?: number; bank?: number; resBuf?: Partial<Record<ResKind, number>> }
-interface Save { mi: number; di: number; mode?: number; daily?: number; money: number; lives: number; wave: number; freeplay: boolean; pops?: number; leaked?: number; perks?: string[]; pick?: string[] | null; towers: SavedTower[]; resLinks?: { a: number; b: number; k: ResKind }[]; resBat?: number; resOc?: boolean }
+interface Save { mi: number; di: number; mode?: number; daily?: number; money: number; lives: number; wave: number; freeplay: boolean; pops?: number; leaked?: number; perks?: string[]; pick?: string[] | null; towers: SavedTower[]; resLinks?: { a: number; b: number; k: ResKind }[]; resBat?: number; resOc?: boolean; resStock?: Partial<Record<ResKind, number>> }
 export const savedGame = () => { const s = store.get<Save | null>('bd2-save', null); return s && MAPS[s.mi] && TOWERS ? s : null; };
 export function loadGame() {
   const s = savedGame();
@@ -242,6 +242,7 @@ export function loadGame() {
     }
     if (typeof s.resBat === 'number') S.res.bat = s.resBat;
     if (typeof s.resOc === 'boolean') S.res.overclock = s.resOc;
+    if (s.resStock) S.res.stock = { ...s.resStock };
   }
   sync(); ui.waveRev++;
   return true;
@@ -398,7 +399,7 @@ function makeTower(type: string, x: number, y: number): Tower {
 }
 export function upState(t: Tower, p: number): 'max' | 'lock' | 'mode' | 'unique' | null {
   const n = t.up[p] + 1;
-  if (n > 5) return 'max';
+  if (n > TOWERS[t.type].paths[p].length) return 'max'; // les bâtiments logistiques n'ont que 3 et 2 niveaux
   if (active && S.MD.maxTier && n > S.MD.maxTier) return 'mode';
   if (n > 2 && t.up[1 - p] > 2) return 'lock';
   if (n === 5 && active && S.towers.some(o => o !== t && o.type === t.type && o.up[p] === 5)) return 'unique';
@@ -406,8 +407,10 @@ export function upState(t: Tower, p: number): 'max' | 'lock' | 'mode' | 'unique'
 }
 export function buyUpgrade(t: Tower | null, p: number) {
   if (!active || !t || upState(t, p)) return;
-  const u = TOWERS[t.type].paths[p][t.up[p]], c = priceOf(u[1]);
+  const u = TOWERS[t.type].paths[p][t.up[p]], c = priceOf(u[1]), rc = upgradeResCost(S, t, p);
   if (S.money < c) { play('error'); return; }
+  if (!canPayRes(S, rc)) { play('error'); floatTxt(t.x, t.y - 24, 'Ressources en stock insuffisantes', '#ff5a5a', 1.3); return; } // le QG doit en avoir reçu assez
+  if (S.res) payRes(S, rc);
   S.money -= c; t.spent += c; const hadAb = t.ab;
   u[3](t); t.up[p]++;
   if (t.ab && !hadAb) t.abCd = ABIL[t.ab].cd * .5;
@@ -848,7 +851,7 @@ function useAbility(t: Tower) {
 export function startWave() {
   if (!active || S.running || S.over) return;
   if (S.paused) { S.paused = false; ui.paused = false; }
-  S.wave++; S.queue = buildQueue(S.wave, S.m.P.length); S.wt = 0; S.running = true;
+  S.wave++; S.queue = buildQueue(S.wave, S.m.P.length).reverse(); S.wt = 0; S.running = true;
   S.banner = { txt: isBossWave(S.wave) ? 'Vague ' + S.wave + ' — BOSS !' : 'Vague ' + S.wave, t: isBossWave(S.wave) ? 2.6 : 1.6 };
   play(isBossWave(S.wave) ? 'bigboom' : 'wave'); sync(); ui.waveRev++;
 }
@@ -895,7 +898,7 @@ export function choosePerk(i: number) {
 // Apocalypse : la vague suivante part dès que la précédente a fini d'apparaître.
 function apocNext() {
   waveRewards();
-  S.wave++; S.queue = buildQueue(S.wave, S.m.P.length); S.wt = 0;
+  S.wave++; S.queue = buildQueue(S.wave, S.m.P.length).reverse(); S.wt = 0;
   play('wave'); sync(); ui.waveRev++;
 }
 function endWave() {
@@ -1012,7 +1015,7 @@ function update(dt: number) {
   if (bot) botAct(S, dt);
   if (S.running) {
     S.wt += dt;
-    while (S.queue.length && S.queue[0].time <= S.wt) { const q = S.queue.shift()!; spawn(q.t, q.p, 0, q.camo, q.rg ? q.t : null, q.fort); }
+    while (S.queue.length && S.queue[S.queue.length - 1].time <= S.wt) { const q = S.queue.pop()!; spawn(q.t, q.p, 0, q.camo, q.rg ? q.t : null, q.fort); }
     if (S.MD.k === 'apoc' && !S.queue.length && S.wt > 3) apocNext();
   }
   const fast = S.MD.fastBubbles ? 1.4 : 1;
@@ -1085,7 +1088,9 @@ function update(dt: number) {
       s.x = o.cx + Math.cos(a) * o.r; s.y = o.cy + Math.sin(a) * o.r; s.rot += dt * 18;
     } else { s.x += s.vx * dt; s.y += s.vy * dt; }
     if ((s.life -= dt) <= 0 || (!s.orb && (s.x < -30 || s.y < -30 || s.x > W + 30 || s.y > H + 30))) { s.life = 0; continue; }
-    near(s.x, s.y, 60, e => collide(s, e));
+    outer: for (let cy = gy(s.y - 60), y1 = gy(s.y + 60); cy <= y1; cy++)
+      for (let cx = gx(s.x - 60), x1 = gx(s.x + 60); cx <= x1; cx++)
+        for (const e of grid[cy * GW + cx]) { collide(s, e); if (s.life <= 0) break outer; }
   }
   keep(S.projs, s => s.life > 0);
 
@@ -1292,6 +1297,7 @@ function clickBoard(x: number, y: number, shift: boolean) {
 
 // ---------- Rendu de la partie ----------
 let sorted: Tower[] = [], sortedN = -1, sortedOf: Tower[] | null = null; // tours triées de haut en bas, retriées quand la liste change
+const blimpsDraw: Enemy[] = [];
 function draw(now: number) {
   const tm = now / 1000, g = ctx, shaking = shake > .4;
   if (shaking) { g.save(); g.translate((Math.random() - .5) * shake, (Math.random() - .5) * shake); shake *= .86; } else shake = 0;
@@ -1320,10 +1326,10 @@ function draw(now: number) {
   }
   if (sortedN !== S.towers.length || sortedOf !== S.towers) { sortedN = S.towers.length; sortedOf = S.towers; sorted = [...S.towers].sort((a, b) => a.y - b.y); }
   for (const t of sorted) drawTower(g, t, t.x, t.y, tm, t === s);
-  const blimps: Enemy[] = [];
+  blimpsDraw.length = 0;
   for (const e of S.enemies) {
     const B = BT[e.t];
-    if (B.blimp) { blimps.push(e); continue; }
+    if (B.blimp) { blimpsDraw.push(e); continue; }
     if (e.phase > 0) g.globalAlpha = .3;
     const c = bubbleSprite(e.t, e.camo, !!e.rg);
     g.drawImage(c, e.x - c.width / 2, e.y - c.height / 2 + 2);
@@ -1340,7 +1346,7 @@ function draw(now: number) {
     if (e.burnT > 0) spr(g, 296, e.x + 4, e.y - B.r, 0, .3);
     if (e.stunT > 0) { g.fillStyle = '#ffe066'; for (let i = 0; i < 3; i++) { const a = tm * 6 + i * 2.1; g.beginPath(); g.arc(e.x + Math.cos(a) * 10, e.y - B.r - 6 + Math.sin(a) * 3, 2, 0, TAU); g.fill(); } }
   }
-  for (const e of blimps) {
+  for (const e of blimpsDraw) {
     const B = BT[e.t], c = blimpSprite(e.t);
     g.save(); g.translate(e.x, e.y); g.rotate(e.a);
     g.drawImage(c, -c.width / 2 - B.r * .12, -c.height / 2);
@@ -1382,8 +1388,10 @@ function draw(now: number) {
   for (const p of S.parts) { g.globalAlpha = Math.min(1, p.t * 3); g.fillStyle = p.c; const z = p.sz || 4; g.fillRect(p.x - z / 2, p.y - z / 2, z, z); }
   g.globalAlpha = 1;
   g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round';
+  let lastBig: boolean | undefined;
   for (const f of S.floats) {
-    g.globalAlpha = Math.min(1, f.t * 2); g.font = `800 ${f.big ? 26 : 16}px system-ui`;
+    g.globalAlpha = Math.min(1, f.t * 2);
+    if (f.big !== lastBig) { lastBig = f.big; g.font = `800 ${f.big ? 26 : 16}px system-ui`; }
     g.lineWidth = 4; g.strokeStyle = 'rgba(0,0,0,.75)'; g.strokeText(f.txt, f.x, f.y); g.fillStyle = f.c; g.fillText(f.txt, f.x, f.y);
   }
   g.globalAlpha = 1;

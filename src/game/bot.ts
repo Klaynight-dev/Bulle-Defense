@@ -10,6 +10,7 @@ import {
   abilityGroups, buyUpgrade, canPlace, placeTower, placeTrap, priceOf, sell, sellValue, startWave, towerOk, upState, useAbilityGroup, withdraw,
 } from './engine';
 import { ghostTower } from './render';
+import { LINK_MAX_DIST, RES_BUILDING, TOWER_RES_REQ, canPayRes, isResBuilding, toggleLink, upgradeResCost } from './resources';
 import type { Buffs, Game, Kind, MapDef, Tower, Trap } from './types';
 
 // Bulles qui résistent à certains dégâts : il faut des tours capables de les toucher, elles.
@@ -23,7 +24,7 @@ let NP = 1;
 const zero = (): Vec => new Array(NC * NP).fill(0);
 
 // ---------- Carte : échantillons des chemins et emplacements possibles ----------
-interface Spot { x: number; y: number; d: Float32Array[]; cc?: Map<number, number[]> } // cc : couverture déjà calculée, par portée // d[p] : distances triées aux échantillons du chemin p
+interface Spot { x: number; y: number; d: Float32Array[]; cc?: Map<number, number[]>; tv?: number } // cc : couverture déjà calculée, par portée // d[p] : distances triées aux échantillons du chemin p
 interface MapInfo { m: MapDef; pts: { x: number; y: number }[][]; spots: Spot[]; len: number[]; end: number[]; ones: number[]; halves: number[]; mortar: number[] } // end : dernier point visible du chemin
 let MI: MapInfo | null = null;
 const STEP = 10;
@@ -272,6 +273,7 @@ export function botAct(S: Game, dt: number) {
   leaking = S.lives < lastLives || trapSpent > 0;
   lastLives = S.lives;
   abilities(S);
+  if (S.MD.resources) { wire(S); storage(S); }
   const key = S.wave + ':' + S.running + ':' + leaking + ':' + S.lives + ':' + S.towers.length;
   if (key === waitKey && S.money - reserve(S) < waitCash && --waitN > 0) return;
   want = Infinity;
@@ -350,7 +352,7 @@ function abilities(S: Game) {
 export const diag = { raw: [] as Vec[], need: [] as number[], soon: [] as number[], have: [] as number[], top: [] as string[], per: new WeakMap<Tower, number>() }; // per : couches/s estimées de chaque tour
 const fold = (v: Vec) => Array.from({ length: NC }, (_, i) => v.reduce((a, x, j) => a + (j % NC === i ? x : 0), 0));
 
-interface Action { cost: number; score: number; run: () => unknown; name: string; t?: Tower }
+interface Action { cost: number; score: number; run: () => unknown; name: string; t?: Tower; wait?: boolean } // wait : le stock de ressources du QG manque encore
 
 // Achète la meilleure action ; renvoie true si un achat a eu lieu.
 function spend(S: Game): boolean {
@@ -403,11 +405,17 @@ function spend(S: Game): boolean {
     return a + (u ? u / need[i] * TUNE.urgent * w : 0) + (l ? l / soon[i] * TUNE.later * w : 0) + (i % NC === 0 && m > 0 ? m / Math.max(need[i], 10) * TUNE.extra : 0);
   }, 0);
 
-  const acts: Action[] = [], eco: (Action & { roi: number })[] = [];
+  const acts: Action[] = [], eco: (Action & { roi: number })[] = [], blocked: { kinds: HubKind[]; score: number }[] = [];
+  if (S.MD.resources) { // tours à nourrir : un manque de stock passe avant tout achat de défense
+    const kd = starved(S), r = kd && buildHub(S, kd);
+    if (r === true) return true;
+    if (r) { want = Math.min(want, r); return false; }
+  }
   // Améliorations : chaque achat est noté sur la meilleure suite d'améliorations qu'il commence
   // (un harpon seul est faible, avec ses harpons multiples il devient le meilleur anti-boss).
   for (const t of S.towers) for (const p of [0, 1]) {
     if (upState(t, p)) continue;
+    const wait = !canPayRes(S, upgradeResCost(S, t, p)); // le stock du QG paie aussi les améliorations : on attend qu'il se remplisse
     const u = TOWERS[t.type].paths[p][t.up[p]], cost = priceOf(u[1]), name = t.type + ' ' + p + '>' + (t.up[p] + 1);
     if (isEco(t)) {
       const c2 = { ...t, up: [...t.up] as [number, number] }; u[3](c2); c2.up[p]++;
@@ -423,11 +431,11 @@ function spend(S: Game): boolean {
       }
       best = Math.max(best, value(g) / total);
     }
-    acts.push({ cost, score: best, run: () => buyUpgrade(t, p), name, t });
+    acts.push({ cost, score: best, run: () => buyUpgrade(t, p), name, t, wait });
   }
   // Nouvelles tours : on essaie les meilleurs emplacements, la tour notée sur sa meilleure suite d'améliorations.
   for (const k of TOWER_KEYS) {
-    if (!towerOk(k)) continue;
+    if (!towerOk(k) || TOWERS[k].cat === 'logistique' || (S.MD.resources && k === 'avion')) continue; // avion : piste + 2 ressources, non géré
     const cost = priceOf(TOWERS[k].cost), gt = ghosts[k] ??= ghostTower(k, 0, 0);
     if (isEco(gt)) {
       // 8 bâtiments d'économie au plus, et seulement hors de portée du chemin : la place sert à la défense.
@@ -436,7 +444,9 @@ function spend(S: Game): boolean {
       continue;
     }
     // Un emplacement coûte aussi de la place : plus on est riche, plus on préfère améliorer que poser.
-    const spotCost = cost + cash * TUNE.spot;
+    // Sans la filière de ressources qu'elle réclame, la tour est « bloquée » : notée avec le prix de la filière.
+    const miss = S.MD.resources ? needKinds(k).filter(kd => !prods(S, kd).length) : [];
+    const spotCost = cost + cash * TUNE.spot + miss.reduce((a, kd) => a + hubCost(kd), 0);
     let best = 0, at: Spot | null = null;
     for (const s of candidates(S, k, gt)) {
       const t0 = { ...gt, x: s.x, y: s.y };
@@ -449,7 +459,8 @@ function spend(S: Game): boolean {
       }
       if (sc > best) { best = sc; at = s; }
     }
-    if (at) { const s = at; acts.push({ cost, score: best, run: () => placeTower(k, s.x, s.y), name: '+' + k }); }
+    if (at && miss.length) blocked.push({ kinds: miss, score: best });
+    else if (at) { const s = at; acts.push({ cost, score: best, run: () => placeTower(k, s.x, s.y), name: '+' + k }); }
   }
   // Défense assurée pour les 3 prochaines vagues : on investit si ça rapporte avant la prochaine menace.
   eco.sort((a, b) => b.roi - a.roi);
@@ -460,6 +471,13 @@ function spend(S: Game): boolean {
     return true;
   }
   acts.sort((a, b) => b.score - a.score);
+  const bk = blocked.sort((a, b) => b.score - a.score).find(b => hubFail.get(b.kinds[0]) !== S.towers.length);
+  if (bk && bk.score > (acts[0]?.score ?? 0) * 1.1) { // la meilleure tour attend sa filière : on la construit d'abord
+    const r = buildHub(S, bk.kinds[0]);
+    if (r === true) return true;
+    if (r) { want = Math.min(want, r); return false; }
+    hubFail.set(bk.kinds[0], S.towers.length);
+  }
   diag.top = acts.slice(0, 8).map(a => `${a.name} ${a.cost}$ ${(a.score * 1000).toFixed(1)}`);
   const top = acts[0];
   if (!top || top.score <= 0) return false;
@@ -471,10 +489,10 @@ function spend(S: Game): boolean {
   // Épargner pendant que la défense manque coûte des vies : plus il en reste peu, moins on attend (TUNE.low, TUNE.high).
   const health = Math.min(1, Math.max(0, (S.lives / S.D.lives - TUNE.low) / Math.max(.01, TUNE.high - TUNE.low)));
   const min = panic ? 0 : short ? TUNE.rush * health : TUNE.save;
-  const pick = acts.find(a => a.cost <= cash && a.score >= top.score * min);
+  const pick = acts.find(a => a.cost <= cash && !a.wait && a.score >= top.score * min);
   if (!pick) {
     for (const a of acts) if (a.score >= top.score * min && a.cost < want) want = a.cost;
-    return sellForTop(S, top, need, have, covs);
+    return !top.wait && sellForTop(S, top, need, have, covs);
   }
   pick.run();
   return true;
@@ -489,7 +507,7 @@ function sellForTop(S: Game, top: Action, need: Vec, have: Vec, covs: Map<Tower,
   let worst: Tower | null = null, wl = Infinity;
   for (const t of S.towers) {
     const v = sellValue(t);
-    if (t === top.t || t.mode === 'support' || isEco(t) || v < gap || v <= 0) continue;
+    if (t === top.t || t.mode === 'support' || isEco(t) || isResBuilding(t.type) || v < gap || v <= 0) continue;
     const loss = contrib(t, t.bf, covs.get(t)!).reduce((a, x, i) => a + (def(have[i] - x, i) - def(have[i], i)) / (need[i] || 1) * 4, 0) / v;
     if (loss < wl) { wl = loss; worst = t; }
   }
@@ -569,7 +587,7 @@ function candidates(S: Game, k: string, gt: Tower): Spot[] {
   const key = k + '|' + S.towers.length + '|' + S.towers.filter(t => t.mode === 'support').map(t => t.up.join('')).join();
   const hit = spotCache.get(key);
   if (hit) return hit;
-  let list = freeSpots(S).filter(s => terrainOk(S.m, s.x, s.y, k)), out: Spot[];
+  let list = freeSpots(S).filter(s => terrainOk(S.m, s.x, s.y, k) && inReach(S, k, s.x, s.y)), out: Spot[];
   if (gt.mode === 'support') {
     // radar : les emplacements qui couvrent le plus de tours de défense
     const def = S.towers.filter(t => t.mode !== 'support' && !isEco(t));
@@ -604,4 +622,79 @@ function farSpot(S: Game, offPath = false, k?: string) {
     const c = covAt(s, 160).reduce((a, x) => a + x, 0); if (c < bc) { bc = c; best = s; }
   }
   return best && (!offPath || bc === 0) && canPlace(best.x, best.y, k) ? best : null;
+}
+
+// ---------- Mode Ressources : filières (extracteur -> usine) et câbles ----------
+// Une « filière » fournit un type de ressource : extracteur sur gisement, usine (ou centrale) à moins d'un câble de lui.
+// Les tours gourmandes se posent à portée de câble d'une usine et sont reliées à toutes celles de leur ressource.
+const HUB = { ammo: ['res_iron', 'res_ammo'], fuel: ['res_pump', 'res_fuel'], chem: ['res_pump', 'res_chem'], energy: ['res_uranium', 'res_nuclear'] } as const;
+type HubKind = keyof typeof HUB;
+const needKinds = (k: string) => Object.keys(TOWER_RES_REQ[k]?.need ?? {}) as HubKind[];
+const prods = (S: Game, kd: HubKind) => S.towers.filter(t => t.type === HUB[kd][1]);
+const hubCost = (kd: HubKind) => priceOf(TOWERS[HUB[kd][0]].cost) + priceOf(TOWERS[HUB[kd][1]].cost);
+const linked = (S: Game, a: Tower, b: Tower) => S.res!.links.some(l => (l.a === a.id && l.b === b.id) || (l.a === b.id && l.b === a.id));
+const linkOk = (p: Tower, x: number, y: number) => Math.hypot(p.x - x, p.y - y) <= LINK_MAX_DIST * (p.resRangeMul ?? 1) - 15;
+// Un emplacement est à portée si, pour chaque ressource déjà produite, une usine peut s'y relier.
+const inReach = (S: Game, k: string, x: number, y: number) => !S.MD.resources || needKinds(k).every(kd => { const ps = prods(S, kd); return !ps.length || ps.some(p => linkOk(p, x, y)); });
+const hubFail = new Map<HubKind, number>(), hubAt = new Map<HubKind, number>(); // filière impossible (nb de tours), dernière construction (horloge)
+
+// Producteurs dont le surplus part au QG (réserve qui paie les améliorations) ; le QG d'abord, des dépôts ensuite pour les éloignés.
+const STORED = ['res_ammo', 'res_fuel', 'res_chem', 'res_uranium'];
+const isStore = (t: Tower) => RES_BUILDING[t.type]?.storage !== undefined;
+function storage(S: Game) {
+  const ps = S.towers.filter(t => STORED.includes(t.type)), sts = S.towers.filter(isStore);
+  const p = ps.find(q => !sts.some(s => linkOk(s, q.x, q.y)));
+  if (!p || leaking) return;
+  const k = sts.length ? 'res_depot' : 'res_hq', cost = priceOf(TOWERS[k].cost);
+  if (S.money - reserve(S) < cost + 100) return;
+  let best: Spot | null = null, bd = Infinity;
+  for (const s of freeSpots(S)) {
+    const d = Math.hypot(s.x - p.x, s.y - p.y);
+    if (d < 40 || d > LINK_MAX_DIST - 25 || d >= bd || !canPlace(s.x, s.y, k)) continue;
+    bd = d; best = s;
+  }
+  if (best) placeTower(k, best.x, best.y);
+}
+// Câbles : chaque tour gourmande est reliée à toutes les usines à portée de sa ressource.
+function wire(S: Game) {
+  for (const p of S.towers) if (STORED.includes(p.type)) for (const s of S.towers) if (isStore(s) && linkOk(s, p.x, p.y) && !linked(S, p, s)) toggleLink(S, p, s);
+  for (const t of S.towers) for (const kd of needKinds(t.type)) for (const p of prods(S, kd))
+    if (linkOk(p, t.x, t.y) && !linked(S, p, t)) toggleLink(S, p, t);
+}
+// Ressource dont les tours sont à sec (stock moyen sous 30 %) alors qu'on peut encore ajouter une usine.
+function starved(S: Game): HubKind | null {
+  for (const kd of Object.keys(HUB) as HubKind[]) {
+    const cs = S.towers.filter(t => TOWER_RES_REQ[t.type]?.need[kd]);
+    if (!cs.length || prods(S, kd).length >= 4 || S.clock - (hubAt.get(kd) ?? -99) < 25) continue; // 25 s : le temps que la nouvelle usine produise
+    const fill = cs.reduce((a, t) => a + (t.resBuf?.[kd] ?? 0) / TOWER_RES_REQ[t.type].need[kd]!.max, 0) / cs.length;
+    if (fill < .3) return kd;
+  }
+  return null;
+}
+// Construit une usine de la filière (avec son extracteur si aucun n'a de câble libre). Renvoie true si fait,
+// le prix à réunir si l'argent manque, false si impossible.
+function buildHub(S: Game, kd: HubKind): boolean | number {
+  const [ex, fa] = HUB[kd], dep = RES_BUILDING[ex].deposit, R = S.res!;
+  const free = S.towers.find(t => t.type === ex && R.links.filter(l => l.a === t.id).length < 2); // un extracteur nourrit 2 usines
+  const ends: { x: number; y: number }[] = [];
+  if (free) ends.push(free);
+  else for (const d of R.deposits) {
+    if (d.k !== dep || S.towers.filter(t => t.type === ex && Math.hypot(t.x - d.x, t.y - d.y) < 50).length >= 2) continue;
+    for (const [dx, dy] of [[0, 0], [40, 0], [-40, 0], [0, 40], [0, -40]]) if (canPlace(d.x + dx, d.y + dy, ex)) { ends.push({ x: d.x + dx, y: d.y + dy }); break; }
+  }
+  const cost = priceOf(TOWERS[fa].cost) + (free ? 0 : priceOf(TOWERS[ex].cost)), spots = freeSpots(S);
+  let best: { e: { x: number; y: number }; s: Spot } | null = null, bv = -1;
+  for (const e of ends) for (const s of spots) {
+    const d = Math.hypot(e.x - s.x, e.y - s.y);
+    if (d < 40 || d > LINK_MAX_DIST - 25 || !canPlace(s.x, s.y, fa) || !terrainOk(S.m, s.x, s.y, fa)) continue;
+    // valeur d'un emplacement : les bons postes de tir à portée de câble d'une usine qui y serait
+    const v = spots.reduce((a, q) => a + (Math.hypot(q.x - s.x, q.y - s.y) < LINK_MAX_DIST - 40 ? (q.tv ??= covAt(q, 150).reduce((x, y) => x + y, 0)) : 0), 0);
+    if (v > bv) { bv = v; best = { e, s }; }
+  }
+  if (!best) return false;
+  if (S.money - reserve(S) < cost) return cost;
+  const a = free ?? placeTower(ex, best.e.x, best.e.y), b = a && placeTower(fa, best.s.x, best.s.y);
+  if (!a || !b) return false;
+  toggleLink(S, a, b); hubAt.set(kd, S.clock);
+  return true;
 }

@@ -57,6 +57,7 @@ export interface ResBuildingSpec {
   mwOut?: number;
   aura?: number;
   batCap?: number;
+  storage?: number; // capacité de chaque ressource ajoutée à la réserve commune
 }
 
 export const RES_BUILDING: Record<string, ResBuildingSpec> = {
@@ -70,7 +71,26 @@ export const RES_BUILDING: Record<string, ResBuildingSpec> = {
   res_runway:  { aura: 190 },
   res_pylon:   { aura: 110 },
   res_battery: { batCap: 300 },
+  res_hq:      { storage: 200 },
+  res_depot:   { storage: 300 },
 };
+
+// Ressources stockables (l'énergie ne l'est pas : la batterie s'en charge).
+const STOCKABLE = (k: ResKind | undefined) => !!k && k !== 'energy';
+export const storageCap = (S: Game) => S.towers.reduce((a, t) => a + (RES_BUILDING[t.type]?.storage ?? 0) * (t.resCapMul ?? 1), 0);
+
+// Coût en ressources d'une amélioration : tours gourmandes seulement, plus c'est haut plus c'est cher. L'énergie se paie en uranium.
+export function upgradeResCost(S: Game, t: Tower, p: number): Partial<Record<ResKind, number>> {
+  const req = TOWER_RES_REQ[t.type];
+  if (!S.MD.resources || !req) return {};
+  const amt = Math.round(12 * (t.up[p] + 1) ** 1.4), out: Partial<Record<ResKind, number>> = {};
+  for (const k of Object.keys(req.need) as ResKind[]) { const kk = k === 'energy' ? 'uranium' : k; out[kk] = amt; }
+  return out;
+}
+export const canPayRes = (S: Game, c: Partial<Record<ResKind, number>>) => Object.entries(c).every(([k, v]) => (S.res?.stock[k as ResKind] ?? 0) >= v!);
+export function payRes(S: Game, c: Partial<Record<ResKind, number>>) { for (const [k, v] of Object.entries(c)) S.res!.stock[k as ResKind] = (S.res!.stock[k as ResKind] ?? 0) - v!; }
+// Plus une tour est améliorée, plus elle consomme (+25 % par niveau acheté).
+const hunger = (t: Tower) => 1 + .25 * (t.up[0] + t.up[1]);
 
 export const isResBuilding = (type: string) => type in RES_BUILDING;
 
@@ -118,6 +138,7 @@ export function initResState(m: MapDef, mi: number): ResState {
     eff: 1,
     overclock: false,
     wiringFrom: null,
+    stock: {},
   };
 }
 
@@ -151,6 +172,9 @@ export function maxLinkDist(a: Tower, b: Tower): number {
 export function inferLinkKind(a: Tower, b: Tower): ResKind | null {
   const ba = RES_BUILDING[a.type], bb = RES_BUILDING[b.type];
   const reqA = TOWER_RES_REQ[a.type], reqB = TOWER_RES_REQ[b.type];
+  // Producteur -> stockage (QG, dépôt)
+  if (ba?.storage && STOCKABLE(bb?.outKind)) return bb!.outKind!;
+  if (bb?.storage && STOCKABLE(ba?.outKind)) return ba!.outKind!;
   // Flux orienté : producteur -> consommateur
   if (ba?.outKind && bb?.inKind === ba.outKind) return ba.outKind;
   if (bb?.outKind && ba?.inKind === bb.outKind) return bb.outKind;
@@ -182,7 +206,7 @@ export function toggleLink(S: Game, a: Tower, b: Tower): 'added' | 'removed' | '
   if (!k) return 'invalid';
   // Orienter a -> b du producteur vers le consommateur
   const ba = RES_BUILDING[a.type], bb = RES_BUILDING[b.type];
-  const swap = (bb?.outKind === k && ba?.outKind !== k) || (bb?.inKind && !ba?.inKind);
+  const swap = bb?.outKind === k && ba?.outKind !== k; // le flux va toujours de celui qui produit k vers l'autre
   S.res.links.push({ a: swap ? b.id : a.id, b: swap ? a.id : b.id, k, flow: 0 });
   return 'added';
 }
@@ -212,7 +236,7 @@ export function resConsume(S: Game, t: Tower, mult = 1) {
   if (!req) return;
   for (const [k, v] of Object.entries(req.need)) {
     if (!v) continue;
-    t.resBuf[k as ResKind] = Math.max(0, (t.resBuf[k as ResKind] ?? 0) - v.use * mult);
+    t.resBuf[k as ResKind] = Math.max(0, (t.resBuf[k as ResKind] ?? 0) - v.use * mult * hunger(t));
   }
 }
 
@@ -250,7 +274,7 @@ export function stepResources(S: Game, dt: number) {
     } else if (b.inKind && b.inRate && b.outKind && b.outKind !== 'energy' && b.outRate) {
       const need = b.inRate * dt;
       const have = t.resBuf[b.inKind] ?? 0;
-      if (have > 0.05) {
+      if (have > 0.05 && (t.resBuf[b.outKind] ?? 0) < maxB - 0.05) { // sortie pleine : on ne gaspille plus la matière première
         const ratio = Math.min(1, have / need);
         const elecBoost = (t.resBuf.energy ?? 0) > 0 ? 1.35 : 1;
         t.resBuf[b.inKind] = Math.max(0, have - need * ratio);
@@ -268,7 +292,13 @@ export function stepResources(S: Game, dt: number) {
     l.flow = Math.max(0, l.flow - dt * 2);
     if (l.k === 'energy') continue;
     const a = byId.get(l.a), b = byId.get(l.b);
-    if (!a || !b || !a.resBuf || !b.resBuf) continue;
+    if (!a || !b || !a.resBuf) continue;
+    if (RES_BUILDING[b.type]?.storage) { // vers le QG : seulement le surplus (au-delà du tiers du stock de l'usine)
+      const keep = (RES_BUILDING[a.type]?.maxBuf ?? 50) * (a.resCapMul ?? 1) * .35, room = storageCap(S) - (R.stock[l.k] ?? 0), amt = Math.min((a.resBuf[l.k] ?? 0) - keep, room, 14 * dt);
+      if (amt > 0.05) { a.resBuf[l.k] = (a.resBuf[l.k] ?? 0) - amt; R.stock[l.k] = (R.stock[l.k] ?? 0) + amt; l.flow = 1; if (spawnPackets && R.packets.length < 120) R.packets.push({ a: l.a, b: l.b, k: l.k, p: 0 }); }
+      continue;
+    }
+    if (!b.resBuf) continue;
     const maxB = (RES_BUILDING[b.type]?.maxBuf ?? TOWER_RES_REQ[b.type]?.need[l.k]?.max ?? 80) * (b.resCapMul ?? 1);
     const space = maxB - (b.resBuf[l.k] ?? 0);
     const avail = a.resBuf[l.k] ?? 0;
@@ -366,7 +396,7 @@ export function stepResources(S: Game, dt: number) {
     const maxE = req?.need.energy?.max ?? (isFactory ? 60 : 0);
     if (!maxE) continue;
     if ((t.resBuf.energy ?? 0) < maxE * 0.99) {
-      mwUse += (req?.mw ?? 6) * (req ? ocMul : 1);
+      mwUse += (req?.mw ?? 6) * (req ? ocMul * (1 + .2 * (t.up[0] + t.up[1])) : 1);
     }
   }
 

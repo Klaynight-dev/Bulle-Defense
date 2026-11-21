@@ -29,10 +29,14 @@ const EXTRA: Record<string, string> = {
   smoke: 'assets/fx/smoke_04.png', fire: 'assets/fx/fire_01.png', star: 'assets/fx/star_08.png',
   glow: 'assets/fx/circle_05.png', spark: 'assets/fx/spark_04.png', magic: 'assets/fx/magic_03.png',
   cannonball: 'assets/pirate/cannonBall.png',
+  rts01: 'assets/rts/s01.png', rts02: 'assets/rts/s02.png', rts03: 'assets/rts/s03.png', rts05: 'assets/rts/s05.png', rts06: 'assets/rts/s06.png', rts07: 'assets/rts/s07.png', rts10: 'assets/rts/s10.png', rts11: 'assets/rts/s11.png', rts12: 'assets/rts/s12.png', rts14: 'assets/rts/s14.png', rts15: 'assets/rts/s15.png', // Sci-Fi RTS (Kenney) : bâtiments logistiques
+  ship1: 'assets/pirate/ship1.png', ship2: 'assets/pirate/ship2.png', ship3: 'assets/pirate/ship3.png', // bateau de la tour Navire, par niveau
   boom1: 'assets/pirate/explosion1.png', boom2: 'assets/pirate/explosion2.png', boom3: 'assets/pirate/explosion3.png',
 };
 const IMGS: Record<string, HTMLImageElement> = {};
 for (const [k, src] of Object.entries(EXTRA)) { const im = new Image(); im.src = src; IMGS[k] = im; }
+/** Image haute résolution déjà chargée, sinon null. */
+export const loadedImg = (k: string) => (IMGS[k]?.complete && IMGS[k].naturalWidth ? IMGS[k] : null);
 /** Dessine un sprite haute résolution depuis `public/assets/{fx,pirate}` (retourne false si pas encore chargé). */
 export function drawImg(g: CanvasRenderingContext2D, k: string, x: number, y: number, sz: number, ang = 0, add = false) {
   const im = IMGS[k];

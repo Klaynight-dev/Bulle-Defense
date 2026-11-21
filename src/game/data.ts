@@ -7,15 +7,20 @@ export const KIND: Record<Kind, string> = { sharp: 'Perçant', explo: 'Explosif'
 
 // ---------- Géométrie des chemins ----------
 export function prepPath(pts: Pt[]): Path {
-  const seg = pts.slice(1).map((p, i) => Math.hypot(p[0] - pts[i][0], p[1] - pts[i][1]));
-  return { pts, seg, len: seg.reduce((a, b) => a + b, 0) };
+  const seg: number[] = [], ang: number[] = [], inv: number[] = [];
+  let len = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const dx = pts[i + 1][0] - pts[i][0], dy = pts[i + 1][1] - pts[i][1], s = Math.hypot(dx, dy);
+    seg.push(s); ang.push(Math.atan2(dy, dx)); inv.push(s ? 1 / s : 0); len += s;
+  }
+  return { pts, seg, ang, inv, len };
 }
 export function posAt<T extends { x: number; y: number; a: number }>(P: Path, d: number, o: T): T {
   let i = 0;
   for (; i < P.seg.length; i++) { if (d <= P.seg[i]) break; d -= P.seg[i]; }
   if (i >= P.seg.length) { i = P.seg.length - 1; d = P.seg[i]; }
-  const a = P.pts[i], b = P.pts[i + 1], t = Math.max(0, d) / P.seg[i];
-  o.x = a[0] + (b[0] - a[0]) * t; o.y = a[1] + (b[1] - a[1]) * t; o.a = Math.atan2(b[1] - a[1], b[0] - a[0]);
+  const a = P.pts[i], b = P.pts[i + 1], t = Math.max(0, d) * P.inv[i];
+  o.x = a[0] + (b[0] - a[0]) * t; o.y = a[1] + (b[1] - a[1]) * t; o.a = P.ang[i];
   return o;
 }
 export const pt = () => ({ x: 0, y: 0, a: 0 });
@@ -511,6 +516,23 @@ export const TOWERS: Record<string, TowerDef> = {
       [['Balises nocturnes', 180, 'Rayon de contrôle +25 %', t => { t.resRangeMul = (t.resRangeMul ?? 1) * 1.25; }]],
     ],
   },
+  res_hq: {
+    name: 'QG (Stockage)', cost: 200, cat: 'logistique', desc: "Reçoit par câble le surplus des usines et foreuses (+200 de chaque ressource). Les améliorations des tours consomment ce stock.",
+    base: { mode: 'res_storage' },
+    paths: [
+      [['Entrepôts', 260, 'Capacité x2', t => { t.resCapMul = (t.resCapMul ?? 1) * 2; }],
+       ['Logistique avancée', 520, 'Capacité x2 supplémentaire', t => { t.resCapMul = (t.resCapMul ?? 1) * 2; }]],
+      [['Convoyeur long', 140, 'Portée de câble +35 %', t => { t.resRangeMul = (t.resRangeMul ?? 1) * 1.35; }]],
+    ],
+  },
+  res_depot: {
+    name: 'Dépôt', cost: 120, cat: 'logistique', desc: "Point de collecte supplémentaire pour les producteurs éloignés du QG (+300 de chaque ressource).",
+    base: { mode: 'res_storage' },
+    paths: [
+      [['Silos', 180, 'Capacité x2', t => { t.resCapMul = (t.resCapMul ?? 1) * 2; }]],
+      [['Convoyeur long', 100, 'Portée de câble +35 %', t => { t.resRangeMul = (t.resRangeMul ?? 1) * 1.35; }]],
+    ],
+  },
   res_pylon: {
     name: 'Pylône / Relais', cost: 60, cat: 'logistique', desc: "Étend le réseau de câbles électriques et alimente les tours dans son aura (110 px).",
     base: { mode: 'res_relay', range: 110 },
@@ -696,7 +718,7 @@ export const TOWER_RANK: Record<string, number> = {
   mitra: 1, herisson: 1, glu: 2, disque: 2, roquette: 3, glacon: 3, givre: 4, arbalete: 4, sniper: 5, flamme: 5, mine: 6, ruche: 6,
   tesla: 7, usine: 7, char: 8, coffre: 8, mortier: 9, radar: 9, avion: 10, harpon: 11, laser: 12, vent: 13,
   plante: 3, ver: 5, navire: 6,
-  res_uranium: 1, res_nuclear: 1, res_pump: 1, res_fuel: 1, res_chem: 1, res_iron: 1, res_ammo: 1, res_runway: 1, res_pylon: 1, res_battery: 1,
+  res_uranium: 1, res_nuclear: 1, res_pump: 1, res_fuel: 1, res_chem: 1, res_iron: 1, res_ammo: 1, res_runway: 1, res_pylon: 1, res_battery: 1, res_hq: 1, res_depot: 1,
 };
 export const xpFor = (r: number) => 100 * (r - 1) * r / 2;
 export const rankOf = (xp: number) => { let r = 1; while (xp >= xpFor(r + 1)) r++; return r; };
