@@ -1,11 +1,18 @@
 // Actions Svelte qui peignent des icônes de jeu dans un <canvas>.
 import { MAPS } from '../game/data';
-import { paintBubbleIcon, paintTowerIcon } from '../game/render';
+import { sel } from '../game/engine';
+import { paintBubbleIcon, paintLiveTowerIcon, paintTowerIcon } from '../game/render';
 import { ctx2d } from '../game/assets';
 
 export function towerIcon(node: HTMLCanvasElement, type: string) {
   paintTowerIcon(node, type);
   return { update: (t: string) => paintTowerIcon(node, t) };
+}
+export interface LiveTowerArg { id: number; u0: number; u1: number; synth?: number }
+export function liveTowerIcon(node: HTMLCanvasElement, _arg: LiveTowerArg) {
+  const draw = () => { const t = sel(); if (t) paintLiveTowerIcon(node, t); };
+  draw();
+  return { update: () => draw() };
 }
 export interface BubbleIconArg { t: string; camo?: boolean; rg?: boolean }
 export function bubbleIcon(node: HTMLCanvasElement, a: BubbleIconArg) {

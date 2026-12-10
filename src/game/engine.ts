@@ -3,15 +3,19 @@ import { AUD, ctx2d, drawImg, hush, music, play, popSound, SHEET, spr } from './
 import {
   ABIL, ABKEYS, ABLABEL, ACHIEVEMENTS, BOSS_TEXT, BOSS_WAVES, BT, DAILY_WAVES, DIFFS, H, HOTKEYS, HOTLABEL, LAB_COST, MAPS, MAST, MODES, PERK_EVERY, PERKS,
   QUEST_TOK, QUEST_XP, QUESTS, TAU, TOWER_KEYS, TOWER_RANK, TOWERS, TRAPS, W,
-  buildQueue, dailyOf, dailyXp, isBossWave, mastLvl, pathDist, posAt, pt, questsOf, rankOf, regrowNext, terrainOk, today,
+  abilityCost, buildQueue, dailyOf, dailyXp, isBossWave, mastLvl, pathDist, posAt, pt, questsOf, rankOf, regrowNext, terrainOk, today, waveAnomaly, waveGroups,
 } from './data';
-import { blimpSprite, bubbleSprite, buildBg, drawPlane, drawTower, ghostTower, setMarks, shotSprite } from './render';
+import { blimpSprite, bubbleSprite, buildBg, drawPlane, drawTower, ghostTower, setMarks, shotSprite, unitSprite } from './render';
 import {
   canPayRes, canPlaceRes, drawDeposits, drawResOverlay, initResState, initTowerRes,
-  payRes, removeLinksOf, resCanFire, resConsume, resRateMul, stepResources, storageCap, toggleLink, upgradeResCost,
+  payRes, removeLinksOf, resCanFire, resConsume, resDmgMul, resPierceBonus, resRateMul, stepResources, storageCap, toggleLink, upgradeResCost,
 } from './resources';
+import {
+  ANNEX_DEFS, AX_CELL, AX_COLS, AX_ROWS, annexAt, annexBonuses, drawAnnex, initAnnexState, placeAnnexBuilding, removeAnnexBuilding, stepAnnex,
+} from './annex';
+import { evaluateWave } from './turbo';
 import { botAct, botPerk } from './bot';
-import type { Bonus, Enemy, Fx, FxKind, Game, Kind, Profile, QuestKey, ResKind, ResLink, Shot, ShotOpts, Stats2, Tower, Trap } from './types';
+import type { AnnexBuilding, AnnexBuildingType, AnnexRecipe, AnnexState, Bonus, Enemy, Fx, FxKind, Game, Kind, Profile, QuestKey, ResKind, SaveSlotMeta, Shot, ShotOpts, Stats2, Tower, Trap } from './types';
 import { toast, ui, type MenuKind } from './ui.svelte';
 // Turbo : rien n'est dessiné ni entendu, donc ni effets, ni particules, ni textes flottants, ni sons.
 let quiet = false;
@@ -22,7 +26,7 @@ export const store = {
   set(k: string, v: unknown) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* stockage indisponible */ } },
   del(k: string) { try { localStorage.removeItem(k); } catch { /* stockage indisponible */ } },
 };
-const STATS0: Stats2 = { pops: 0, blimps: 0, bosses: 0, hydra: 0, cyber: 0, towers: 0, abilities: 0, sold: 0, golds: 0, waves: 0, maxMoney: 0, apocBest: 0,
+const STATS0: Stats2 = { pops: 0, blimps: 0, bosses: 0, hydra: 0, cyber: 0, singularity: 0, towers: 0, abilities: 0, sold: 0, golds: 0, waves: 0, maxMoney: 0, apocBest: 0,
   t4types: [], mapsWon: [], winModes: [], winDiffs: [], perfect: false, combo: 0 };
 const META0 = () => ({ tokens: 0, lab: {}, mast: {}, quest: { day: 0, base: [], done: [] } }); // progression permanente d'un profil neuf
 export const profile: Profile = (() => {
@@ -72,10 +76,10 @@ export function bindKey(kind: 'h' | 'a', i: number, e: KeyboardEvent): string | 
   return null;
 }
 export function resetProfile() {
-  store.del('bd2-profile'); store.del('bd2-save');
+  store.del('bd2-profile'); store.del('bd2-save'); store.del('bd2-saves');
   Object.assign(profile, { best: {}, medals: {}, wins: 0, xp: 0, unlockAll: false, ach: {}, tuto: false, daily: { last: 0, streak: 0 }, ...META0(),
     stats: { ...STATS0, t4types: [], mapsWon: [], winModes: [], winDiffs: [] } });
-  ui.shop++;
+  ui.shop++; ui.savesRev++;
 }
 // ---------- Export / import chiffré (AES-GCM : toute modification du fichier fait échouer le déchiffrement) ----------
 // shortcut: la clé est dans le code du jeu, un tricheur motivé peut la retrouver ; pour une vraie garantie, signer côté serveur.
@@ -83,21 +87,22 @@ export function resetProfile() {
 const KEY = () => crypto.subtle.importKey('raw', new TextEncoder().encode('BulleDefense-Klaynight-2026-save'.padEnd(32, '!')), 'AES-GCM', false, ['encrypt', 'decrypt']);
 export async function exportProfile() {
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const data = new TextEncoder().encode(JSON.stringify({ v: 1, profile, save: store.get('bd2-save', null) }));
+  const data = new TextEncoder().encode(JSON.stringify({ v: 2, profile, save: store.get('bd2-save', null), saves: store.get('bd2-saves', null) }));
   const enc = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await KEY(), data));
   const blob = new Blob([btoa(String.fromCharCode(...iv, ...enc))], { type: 'application/octet-stream' });
   const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `bulle-defense-${new Date().toISOString().slice(0, 10)}.bulle` });
   a.click(); URL.revokeObjectURL(a.href);
 }
 export async function importProfile(file: File) {
-  let d: { v?: number; profile?: Profile; save?: unknown };
+  let d: { v?: number; profile?: Profile; save?: unknown; saves?: unknown };
   try {
     const raw = Uint8Array.from(atob((await file.text()).trim()), c => c.charCodeAt(0));
     d = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: raw.slice(0, 12) }, await KEY(), raw.slice(12))));
   } catch { d = {}; }
-  if (d.v !== 1 || !d.profile?.stats) { toast('Import impossible', 'Fichier invalide ou modifié.', 'alert-triangle'); return; }
+  if ((d.v !== 1 && d.v !== 2) || !d.profile?.stats) { toast('Import impossible', 'Fichier invalide ou modifié.', 'alert-triangle'); return; }
   store.set('bd2-profile', d.profile);
   if (d.save) store.set('bd2-save', d.save); else store.del('bd2-save');
+  if (d.saves) store.set('bd2-saves', d.saves); else store.del('bd2-saves');
   location.reload();
 }
 
@@ -133,17 +138,19 @@ export function buyLab(k: string) {
 
 // ---------- État ----------
 let S!: Game;
-const B0: Bonus = { rate: 1, range: 1, pierce: 0, cash: 1, cost: 1, bonus: 0, blimp: 1 };
+const B0: Bonus = { rate: 1, range: 1, pierce: 0, cash: 1, cost: 1, bonus: 0, blimp: 1, dmgMul: 1, empResist: 0 };
 let B = { ...B0 };
 function calcB() {
   B = { ...B0, rate: 1 - .02 * lab('cadence'), range: 1 + .02 * lab('portee'), cash: 1 + .03 * lab('butin') };
   for (const k of S.perks) PERKS[k].b?.(B);
 }
 let active = false, uid = 0, selected: Tower | null = null;
+let selectedAnnex: AnnexBuilding | null = null, annexRot = 0, beltPainting = false;
 const mouse = { x: -99, y: -99, in: false };
 let cv!: HTMLCanvasElement, ctx!: CanvasRenderingContext2D;
 export const game = () => (active ? S : null);
 export const sel = () => (active ? selected : null);
+export const selAnnex = () => (active ? selectedAnnex : null);
 export const priceOf = (c: number) => Math.round(c * (active ? S.D.cost * B.cost : DIFFS[ui.diffSel].cost) / 5) * 5;
 // Pendant le défi du jour, toutes les tours sont prêtées : même un débutant peut le gagner, et goûter aux tours à venir.
 export const towerOk = (k: string) => {
@@ -166,11 +173,42 @@ function sync() {
       eff: S.res.eff, overclock: S.res.overclock, stock: S.res.stock, cap: Math.round(storageCap(S)),
     };
   }
+  ui.view = S.view ?? 'front';
+  ui.annexUnlocked = !!S.annex?.unlocked;
+  ui.annexRot = annexRot;
+  ui.annexSel = selectedAnnex?.id ?? null;
+  if (S.annex) {
+    const ab = annexBonuses(S.annex);
+    ui.annexStats = {
+      mwProd: S.annex.mwProd, mwUse: S.annex.mwUse, eff: S.annex.eff,
+      dmgMul: ab.dmgMul, rateMul: ab.rateMul, empShields: ab.empShields,
+      rebootDiscount: ab.rebootDiscount, goldTotal: ab.goldTotal,
+      delivered: { ...S.annex.delivered },
+    };
+  }
+  const sab = S.towers.filter(t => t.sabotaged);
+  ui.sabotagedCount = sab.length;
+  ui.rebootAllCost = sab.reduce((a, t) => a + (t.rebootCost ?? 0), 0);
+  const anom = waveAnomaly(S.wave);
+  ui.anomaly = anom ? { k: anom.k, n: anom.n, desc: anom.desc, tag: anom.tag, color: anom.color } : null;
+  if (active && !S.over) {
+    applyBuffs();
+    const targetWave = S.running ? S.wave : S.wave + 1;
+    ui.turboEval = evaluateWave(S, targetWave, B, profile.mast);
+  } else {
+    ui.turboEval = null;
+  }
   hint();
 }
 // Conseils de prise en main : une étape à la fois, jusqu'à la première amélioration achetée.
 let touchUI = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
 function hint() {
+  if (active && S.view === 'annex') {
+    ui.hint = ui.placing?.startsWith('ax_')
+      ? 'Clique sur la grille pour poser (glisse pour les convoyeurs). Touche [R] pour pivoter, Clic droit pour annuler.'
+      : 'Zone 2 Industrielle : achemine les ressources vers le Portail central pour renforcer le Front de Guerre.';
+    return;
+  }
   if (ui.placing === 'wire') {
     ui.hint = S.res?.wiringFrom != null
       ? 'Clique sur le bâtiment ou la tour cible pour tirer le câble/conduit (Maj+clic pour chaîner, Clic droit pour annuler).'
@@ -189,7 +227,7 @@ export function newGame(mi: number, di: number, mode = 0, daily = 0, startWave =
   const m = MAPS[mi], MD = MODES[mode], D0 = DIFFS[di];
   const D = { ...D0, waves: daily ? DAILY_WAVES : D0.waves, lives: Math.floor(D0.lives * (1 + .04 * lab('vies'))), sell: D0.sell + .02 * lab('revente') };
   const actualStart = !daily && mode === 0 && startWave > 1 ? Math.min(startWave, D.waves) : 1;
-  let initMoney = MD.money ?? D.money + 50 * lab('depart');
+  let initMoney = (MD.money ?? D.money + 50 * lab('depart')) + (MD.noCash ? 0 : (m.startBonus ?? 0));
   if (actualStart > 1) {
     let extra = 0;
     for (let w = 1; w < actualStart; w++) extra += 100 + w + Math.min(500, 30 + w * 12);
@@ -201,36 +239,151 @@ export function newGame(mi: number, di: number, mode = 0, daily = 0, startWave =
         floats: [], traps: [], timers: [], queue: [], wt: 0, clock: 0, running: false, speed: 1, auto: false, paused: false, over: false,
         freeplay: MD.k === 'apoc', cashF: 0, pops: 0, flash: 0, cmdT: 0, autoT: 0, banner: null, bg: buildBg(m), aim: null, leaked: 0,
         xp0: profile.xp, daily, perks: [], pick: null, tok0: profile.tokens,
-        res: MD.resources ? initResState(m, mi) : undefined };
+        res: MD.resources ? initResState(m, mi) : undefined,
+        view: 'front',
+        anomaly: waveAnomaly(actualStart - 1)?.k ?? null,
+        annex: initAnnexState(actualStart >= 80) };
   calcB();
-  active = true; ui.active = true; selected = null; ui.placing = null; ui.boss = null; ui.paused = false; combo = 0; shake = 0;
+  active = true; ui.active = true; selected = null; selectedAnnex = null; ui.placing = null; pv = null; ui.touchPreview = false; ui.boss = null; ui.paused = false; ui.turboLast = null; ui.waveProg = 0; waveTotalRbe = 0; combo = 0; shake = 0;
   music(['level1', 'level2', 'level3'][mi % 3]);
   sync(); ui.shop++; ui.waveRev++; touch(); hideMenu();
 }
-export function saveGame() {
-  if (!active || S.over || S.MD.k === 'apoc') return;
-  store.set('bd2-save', { mi: S.mi, di: S.di, mode: S.mode, daily: S.daily, money: S.money, lives: S.lives, wave: S.wave, freeplay: S.freeplay, pops: S.pops, leaked: S.leaked, perks: S.perks, pick: S.pick,
+
+interface SavedTower {
+  type: string; x: number; y: number; up: [number, number]; prio: number; spent: number; pops: number; dealt?: number;
+  tx?: number; ty?: number; bank?: number; resBuf?: Partial<Record<ResKind, number>>;
+  sabotaged?: boolean; rebootCost?: number; empImmuneT?: number; overheat?: number; coolT?: number; synthRecipe?: number;
+}
+interface Save {
+  id?: string; name?: string; savedAt?: number;
+  mi: number; di: number; mode?: number; daily?: number; money: number; lives: number; wave: number; freeplay: boolean;
+  pops?: number; leaked?: number; perks?: string[]; pick?: string[] | null; towers: SavedTower[];
+  resLinks?: { a: number; b: number; k: ResKind }[]; resBat?: number; resOc?: boolean; resStock?: Partial<Record<ResKind, number>>;
+  annex?: AnnexState; anomaly?: string | null;
+}
+type SaveStore = Record<string, Save>;
+
+function readSaveStore(): SaveStore {
+  const all = store.get<SaveStore>('bd2-saves', {});
+  const legacy = store.get<Save | null>('bd2-save', null);
+  if (legacy && MAPS[legacy.mi] && !all.auto) {
+    all.auto = { ...legacy, id: 'auto', name: 'Auto-sauvegarde', savedAt: legacy.savedAt ?? Date.now() };
+    store.set('bd2-saves', all);
+    store.del('bd2-save');
+  }
+  return all;
+}
+
+function buildSaveSnapshot(id: string, name: string): Save {
+  return {
+    id, name, savedAt: Date.now(),
+    mi: S.mi, di: S.di, mode: S.mode, daily: S.daily, money: S.money, lives: S.lives, wave: S.wave, freeplay: S.freeplay,
+    pops: S.pops, leaked: S.leaked, perks: S.perks, pick: S.pick,
     resLinks: S.res?.links.map(l => ({ a: S.towers.findIndex(t => t.id === l.a), b: S.towers.findIndex(t => t.id === l.b), k: l.k })),
     resBat: S.res?.bat, resOc: S.res?.overclock, resStock: S.res?.stock,
-    towers: S.towers.map(t => ({ type: t.type, x: t.x, y: t.y, up: t.up, prio: t.prio, spent: t.spent, pops: t.pops, dealt: Math.round(t.dealt), tx: t.tx, ty: t.ty, bank: t.bank, resBuf: t.resBuf })) });
+    annex: S.annex, anomaly: S.anomaly,
+    towers: S.towers.map(t => ({
+      type: t.type, x: t.x, y: t.y, up: t.up, prio: t.prio, spent: t.spent, pops: t.pops, dealt: Math.round(t.dealt),
+      tx: t.tx, ty: t.ty, bank: t.bank, resBuf: t.resBuf,
+      sabotaged: t.sabotaged, rebootCost: t.rebootCost, empImmuneT: t.empImmuneT,
+      overheat: t.overheat, coolT: t.coolT, synthRecipe: t.synthRecipe,
+    })),
+  };
 }
-interface SavedTower { type: string; x: number; y: number; up: [number, number]; prio: number; spent: number; pops: number; dealt?: number; tx?: number; ty?: number; bank?: number; resBuf?: Partial<Record<ResKind, number>> }
-interface Save { mi: number; di: number; mode?: number; daily?: number; money: number; lives: number; wave: number; freeplay: boolean; pops?: number; leaked?: number; perks?: string[]; pick?: string[] | null; towers: SavedTower[]; resLinks?: { a: number; b: number; k: ResKind }[]; resBat?: number; resOc?: boolean; resStock?: Partial<Record<ResKind, number>> }
-export const savedGame = () => { const s = store.get<Save | null>('bd2-save', null); return s && MAPS[s.mi] && TOWERS ? s : null; };
-export function loadGame() {
-  const s = savedGame();
-  if (!s) return false;
+
+export function saveGame() {
+  if (!active || S.over || S.MD.k === 'apoc') return;
+  const all = readSaveStore();
+  all.auto = buildSaveSnapshot('auto', 'Auto-sauvegarde');
+  store.set('bd2-saves', all);
+  ui.savesRev++;
+}
+
+export function saveToSlot(slotId: string, customName?: string): boolean {
+  if (!active || S.over || S.MD.k === 'apoc') return false;
+  const all = readSaveStore();
+  const prevName = all[slotId]?.name;
+  const defName = slotId === 'auto' ? 'Auto-sauvegarde' : `${MAPS[S.mi].name} (V.${S.wave})`;
+  all[slotId] = buildSaveSnapshot(slotId, (customName?.trim() || prevName || defName).slice(0, 36));
+  store.set('bd2-saves', all);
+  ui.savesRev++;
+  return true;
+}
+
+export function listSaves(): SaveSlotMeta[] {
+  const all = readSaveStore();
+  const out: SaveSlotMeta[] = [];
+  for (const [id, s] of Object.entries(all)) {
+    if (!s || !MAPS[s.mi]) continue;
+    out.push({
+      id,
+      name: s.name || (id === 'auto' ? 'Auto-sauvegarde' : `Emplacement ${id}`),
+      savedAt: s.savedAt ?? 0,
+      mi: s.mi,
+      di: s.di,
+      mode: s.mode ?? 0,
+      wave: s.wave,
+      money: s.money,
+      lives: s.lives,
+      annexUnlocked: !!s.annex?.unlocked,
+    });
+  }
+  return out.sort((a, b) => (a.id === 'auto' ? -1 : b.id === 'auto' ? 1 : b.savedAt - a.savedAt));
+}
+
+export function latestSave(): SaveSlotMeta | null {
+  const list = listSaves();
+  if (!list.length) return null;
+  return [...list].sort((a, b) => b.savedAt - a.savedAt)[0];
+}
+
+export function deleteSaveSlot(slotId: string) {
+  const all = readSaveStore();
+  delete all[slotId];
+  store.set('bd2-saves', all);
+  if (slotId === 'auto') store.del('bd2-save');
+  ui.savesRev++;
+}
+
+export function renameSaveSlot(slotId: string, name: string) {
+  const all = readSaveStore();
+  if (!all[slotId]) return;
+  all[slotId].name = name.trim().slice(0, 36) || all[slotId].name;
+  store.set('bd2-saves', all);
+  ui.savesRev++;
+}
+
+export const savedGame = () => {
+  const all = readSaveStore();
+  const best = latestSave();
+  const s = best ? all[best.id] : null;
+  return s && MAPS[s.mi] && TOWERS ? s : null;
+};
+
+export function loadFromSlot(slotId: string): boolean {
+  const all = readSaveStore();
+  const s = all[slotId];
+  if (!s || !MAPS[s.mi]) return false;
   newGame(s.mi, s.di, s.mode ?? 0, s.daily ?? 0);
-  Object.assign(S, { money: s.money, lives: s.lives, wave: s.wave, freeplay: s.freeplay, pops: s.pops ?? 0, leaked: s.leaked ?? 0,
-    perks: (s.perks ?? []).filter(k => PERKS[k]) });
+  Object.assign(S, {
+    money: s.money, lives: s.lives, wave: s.wave, freeplay: s.freeplay, pops: s.pops ?? 0, leaked: s.leaked ?? 0,
+    perks: (s.perks ?? []).filter(k => PERKS[k]),
+    anomaly: s.anomaly ?? waveAnomaly(s.wave)?.k ?? null,
+    annex: s.annex ? { ...initAnnexState(s.annex.unlocked), ...s.annex } : initAnnexState(s.wave >= 80),
+  });
   calcB();
   const pick = (s.pick ?? []).filter(k => PERKS[k]);
-  if (pick.length) { S.pick = pick; showMenu('perk'); } // choix resté en attente quand la partie a été quittée
+  if (pick.length) { S.pick = pick; showMenu('perk'); }
   for (const o of s.towers) {
     if (!TOWERS[o.type]) continue;
     const t = makeTower(o.type, o.x, o.y);
-    o.up.forEach((n, p) => { for (let i = 0; i < n; i++) TOWERS[o.type].paths[p][i][3](t); });
-    Object.assign(t, { up: [...o.up], prio: o.prio, spent: o.spent, pops: o.pops, dealt: o.dealt ?? 0, tx: o.tx, ty: o.ty, bank: o.bank ?? 0 });
+    o.up.forEach((n, p) => { for (let i = 0; i < n; i++) TOWERS[o.type].paths[p][i]?.[3](t); });
+    Object.assign(t, {
+      up: [...o.up], prio: o.prio, spent: o.spent, pops: o.pops, dealt: o.dealt ?? 0,
+      tx: o.tx, ty: o.ty, bank: o.bank ?? 0,
+      sabotaged: o.sabotaged, rebootCost: o.rebootCost, empImmuneT: o.empImmuneT,
+      overheat: o.overheat, coolT: o.coolT, synthRecipe: o.synthRecipe ?? t.synthRecipe,
+    });
     if (o.resBuf) t.resBuf = { ...o.resBuf };
     if (t.ab) t.abCd = ABIL[t.ab].cd * .5;
     S.towers.push(t);
@@ -246,6 +399,11 @@ export function loadGame() {
   }
   sync(); ui.waveRev++;
   return true;
+}
+
+export function loadGame() {
+  const best = latestSave();
+  return best ? loadFromSlot(best.id) : false;
 }
 
 // ---------- Effets ----------
@@ -271,12 +429,16 @@ function comboPop(x: number, y: number) {
 }
 
 // ---------- Ennemis ----------
+let waveTotalRbe = 0;
 function spawn(t: string, p: number, d: number, camo = false, rg: string | null = null, fort = false): Enemy {
   const B = BT[t];
-  const hp = Math.round((fort ? (B.hp > 1 ? B.hp * 2 : t === 'lead' ? 4 : 1) : B.hp) * (B.boss ? S.D.boss : 1));
-  const e: Enemy = { id: ++uid, t, hp, maxHp: hp, p, d, camo, rg, rgT: 0, alive: true, frz: 0, hard: false, chill: false,
+  const anom = waveAnomaly(S.wave);
+  const waveHpMul = S.wave >= 80 ? 1 + (S.wave - 80) * 0.035 : 1;
+  const anomHpMul = B.blimp ? (anom?.hpMul ?? 1) : 1;
+  const hp = Math.round((fort ? (B.hp > 1 ? B.hp * 2 : t === 'lead' ? 4 : 1) : B.hp) * (B.boss ? S.D.boss : 1) * waveHpMul * anomHpMul);
+  const e: Enemy = { id: ++uid, t, hp, maxHp: hp, p, d, camo: camo || t === 'ddt', rg, rgT: 0, alive: true, frz: 0, hard: false, chill: false,
     slowT: 0, slowF: 1, glueT: 0, glueF: 1, acid: 0, acidT: 0, glueSrc: null, burnT: 0, burnC: 0, burnSrc: null, stunT: 0, pushed: 0,
-    fort, bossT: 0, shield: 0, phase: 0, x: 0, y: 0, a: 0 };
+    fort, bossT: 0, shield: 0, phase: 0, x: 0, y: 0, a: 0, hitFlash: 0 };
   posAt(S.m.P[p], d, e);
   S.enemies.push(e);
   return e;
@@ -288,17 +450,66 @@ function gainCash(v: number) {
 }
 // Une bulle est « intouchable » quand elle est en phase fantôme ou sous bouclier de boss.
 const untouchable = (e: Enemy) => e.phase > 0 || e.shield > 0;
+function sabotageTower(t: Tower, power = 350): boolean {
+  if (t.mode === 'income' || t.mode === 'bank' || t.mode.startsWith('res_')) return false;
+  if ((t.empImmuneT ?? 0) > 0 || t.sabotaged) return false;
+  const hasRadarShield = S.towers.some(r => r.type === 'radar' && r.decamo && !r.sabotaged && (r.x - t.x) ** 2 + (r.y - t.y) ** 2 <= r.range ** 2);
+  if (hasRadarShield) {
+    floatTxt(t.x, t.y - 18, 'PARE-FEU !', '#7ad84a', 1.1);
+    return false;
+  }
+  if (S.annex?.unlocked && (S.annex.hubStock.war_shield ?? 0) >= 1) {
+    S.annex.hubStock.war_shield = (S.annex.hubStock.war_shield ?? 1) - 1;
+    floatTxt(t.x, t.y - 18, 'BOUCLIER ANNEXE !', '#2dd4bf', 1.2);
+    t.empImmuneT = 4;
+    return false;
+  }
+  const disc = Math.min(0.85, annexBonuses(S.annex).rebootDiscount + (B.empResist ?? 0));
+  const raw = (power * 0.35 + t.spent * 0.14) * (1 - disc);
+  t.rebootCost = Math.min(4500, Math.max(60, Math.round(raw / 10) * 10));
+  t.sabotaged = true;
+  t.disabledT = Math.round(30 * (1 - (B.empResist ?? 0) * 0.6));
+  fx({ k: 'spark', x: t.x, y: t.y, t: .4 });
+  return true;
+}
+export function rebootTower(t: Tower | null): boolean {
+  if (!active || !t || !t.sabotaged) return false;
+  const cost = t.rebootCost ?? 100;
+  if (S.money < cost) { play('error'); floatTxt(t.x, t.y - 24, `Manque ${cost} $`, '#ff5a5a', 1.1); return false; }
+  S.money -= cost;
+  t.sabotaged = false;
+  t.rebootCost = 0;
+  t.disabledT = 0;
+  t.empImmuneT = 6;
+  play('upgrade');
+  fx({ k: 'ring', x: t.x, y: t.y, r: 36, t: .35, c: '#2dd4bf' });
+  floatTxt(t.x, t.y - 20, 'RÉACTIVÉE !', '#7ad84a', 1.2);
+  sync(); touch();
+  return true;
+}
+export function rebootAllTowers() {
+  if (!active) return;
+  const list = S.towers.filter(t => t.sabotaged).sort((a, b) => (a.rebootCost ?? 0) - (b.rebootCost ?? 0));
+  if (!list.length) return;
+  let fixed = 0;
+  for (const t of list) {
+    if (S.money >= (t.rebootCost ?? 100)) { rebootTower(t); fixed++; }
+  }
+  if (!fixed) play('error');
+}
 function hit(e: Enemy, dmg: number, kind: Kind | undefined, src: Tower | null, bm = 1): boolean {
   if (!e.alive || dmg <= 0 || !kind) return false;
   if (untouchable(e)) { if (e.shield > 0) blocked(e); return false; }
   if (BT[e.t].immune.includes(kind)) { blocked(e); return false; }
   if (BT[e.t].blimp) dmg *= bm * B.blimp;
+  if (e.t === 'mecha' && e.hp > e.maxHp * 0.5 && dmg > 1) dmg = Math.max(1, dmg - 1);
   e.rgT = 0;
+  if (BT[e.t].blimp || BT[e.t].unit) e.hitFlash = 0.06;
   while (dmg > 0 && e.alive) {
     if (BT[e.t].immune.includes(kind)) break;
     const d = Math.min(dmg, e.hp); e.hp -= d; dmg -= d;
     if (src) { src.dealt += d; src.dacc += d; }
-    if (BT[e.t].boss === 4 && e.alive && e.maxHp > 0) {
+    if ((BT[e.t].boss === 4 || BT[e.t].boss === 5) && e.alive && e.maxHp > 0) {
       const pctHp = e.hp / e.maxHp;
       const th = pctHp <= .25 ? 3 : pctHp <= .5 ? 2 : pctHp <= .75 ? 1 : 0;
       if (th > (e.emp ?? 0)) {
@@ -307,9 +518,12 @@ function hit(e: Enemy, dmg: number, kind: Kind | undefined, src: Tower | null, b
         floatTxt(e.x, e.y - 35, th === 3 ? 'SURCHARGE CRITIQUE !' : 'RIPOSTE IEM !', '#ff3366', 1.8, true);
         play('bigboom', .8); kick(12);
         for (const t of S.towers) {
-          if ((t.x - e.x) ** 2 + (t.y - e.y) ** 2 <= (260 + 20) ** 2) {
-            const hasShield = S.towers.some(r => r.type === 'radar' && r.decamo && (r.x - t.x) ** 2 + (r.y - t.y) ** 2 <= r.range ** 2);
-            if (!hasShield) { t.disabledT = 2.5; fx({ k: 'spark', x: t.x, y: t.y, t: .3 }); }
+          if ((t.x - e.x) ** 2 + (t.y - e.y) ** 2 <= (270 + 20) ** 2) {
+            if (BT[e.t].boss === 5 || S.wave >= 80) sabotageTower(t, BT[e.t].boss === 5 ? 650 : 400);
+            else {
+              const hasShield = S.towers.some(r => r.type === 'radar' && r.decamo && (r.x - t.x) ** 2 + (r.y - t.y) ** 2 <= r.range ** 2);
+              if (!hasShield) { t.disabledT = 2.5; fx({ k: 'spark', x: t.x, y: t.y, t: .3 }); }
+            }
           }
         }
       }
@@ -339,6 +553,7 @@ function popEnemy(e: Enemy, src: Tower | null) {
     profile.stats.bosses++;
     if (B.boss === 3) profile.stats.hydra++;
     if (B.boss === 4) profile.stats.cyber = (profile.stats.cyber ?? 0) + 1;
+    if (B.boss === 6) profile.stats.singularity = (profile.stats.singularity ?? 0) + 1;
     S.banner = { txt: B.n + ' vaincu !', t: 2.5 }; S.flash = -.5; kick(16);
   }
   else if (B.blimp) { profile.stats.blimps++; kick(3 + 3 * B.blimp); }
@@ -412,7 +627,7 @@ export function buyUpgrade(t: Tower | null, p: number) {
   if (!canPayRes(S, rc)) { play('error'); floatTxt(t.x, t.y - 24, 'Ressources en stock insuffisantes', '#ff5a5a', 1.3); return; } // le QG doit en avoir reçu assez
   if (S.res) payRes(S, rc);
   S.money -= c; t.spent += c; const hadAb = t.ab;
-  u[3](t); t.up[p]++;
+  u[3](t); t.up[p]++; t.popAnim = 0.22;
   if (t.ab && !hadAb) t.abCd = ABIL[t.ab].cd * .5;
   if (t.up[p] === 4 && !profile.stats.t4types.includes(t.type)) profile.stats.t4types.push(t.type);
   if (!profile.tuto) { profile.tuto = true; saveProfile(); toast("Tu connais l'essentiel", 'Pose, améliore, lance les vagues. Le reste est dans Aide.', 'check'); }
@@ -440,11 +655,11 @@ export function aimMortar(t: Tower) { S.aim = t; play('click'); }
 // Le rayon d'un soutien ne suit pas le bonus de portée : applyBuffs lit t.range directement.
 export const eRange = (t: Tower) => t.range * t.bf.range * (active && t.mode !== 'support' ? B.range : 1);
 export const eRate = (t: Tower) => t.rate * t.bf.rate * (t.boostT > 0 ? t.boostMul : 1)
-  * (active ? (S.cmdT > 0 ? .5 : 1) * B.rate * (1 - .03 * mastLvl(profile.mast[t.type])) * resRateMul(S, t) : 1);
+  * (active ? (S.cmdT > 0 ? .5 : 1) * B.rate * (1 - .03 * mastLvl(profile.mast[t.type])) * resRateMul(S, t) * annexBonuses(S.annex).rateMul : 1);
 export const eCamo = (t: Tower) => t.camo || t.bf.camo;
 export const eKind = (t: Tower): Kind | undefined => t.kind === 'sharp' && t.bf.armor ? 'normal' : t.kind;
-export const ePierce = (t: Tower) => t.pierce + t.bf.pierce + (active ? B.pierce : 0);
-export const eDmg = (t: Tower) => t.dmg + (t.dmg > 0 ? t.bf.dmg : 0);
+export const ePierce = (t: Tower) => t.pierce + t.bf.pierce + (active ? B.pierce + resPierceBonus(S, t) : 0);
+export const eDmg = (t: Tower) => Math.max(t.dmg > 0 ? 1 : 0, Math.round((t.dmg + (t.dmg > 0 ? t.bf.dmg : 0)) * (active ? (B.dmgMul ?? 1) * resDmgMul(S, t) * annexBonuses(S.annex).dmgMul : 1)));
 
 function applyBuffs() {
   let sup = false;
@@ -499,11 +714,15 @@ function towerShot(t: Tower, ang: number, extra: Partial<ShotOpts> = {}) {
 }
 
 function towerAct(t: Tower, dt: number) {
+  if (t.popAnim && t.popAnim > 0) t.popAnim = Math.max(0, t.popAnim - dt);
+  if (t.empImmuneT && t.empImmuneT > 0) t.empImmuneT = Math.max(0, t.empImmuneT - dt);
   if (t.disabledT && t.disabledT > 0) {
     t.disabledT -= dt;
-    t.beamT = 0; t.heat = 0;
+    t.beamT = 0; t.heat = 0; t.overheat = 0;
     if (t.disabledT <= 0) {
       t.disabledT = 0;
+      t.sabotaged = false;
+      t.rebootCost = 0;
       floatTxt(t.x, t.y - 15, 'RÉACTIVÉE', '#7ad84a', 1.1);
     }
     return;
@@ -571,7 +790,7 @@ function towerAct(t: Tower, dt: number) {
       if (BT[e.t].blimp ? t.deep : t.deep || !BT[e.t].immune.includes('cold')) tmpEnemies.push(e);
     });
     if (!tmpEnemies.length) return;
-    t.cd = eRate(t); resConsume(S, t); resConsume(S, t);
+    t.cd = eRate(t); resConsume(S, t);
     for (const e of tmpEnemies) {
       if (BT[e.t].blimp) { e.slowT = 2; e.slowF = .55; hit(e, eDmg(t), 'normal', t); continue; }
       hit(e, eDmg(t), t.deep ? 'normal' : 'cold', t);
@@ -617,14 +836,28 @@ function towerAct(t: Tower, dt: number) {
     }
     play('rocket', .12, .3);
   } else if (t.mode === 'beam') {
+    if (t.coolT && t.coolT > 0) {
+      t.coolT = Math.max(0, t.coolT - dt * (1 + annexBonuses(S.annex).heatCoolBonus));
+      t.beams = []; t.heat = 0; t.overheat = 0;
+      return;
+    }
     seenIds.clear();
     t.beams = [];
     const camo = eCamo(t);
+    const solarActive = t.ab === 'solaire' && t.boostT > 0;
     for (let k = 0; k < (t.multi || 1); k++) {
       const e = target(t, t.x, t.y, R, x => !seenIds.has(x.id));
       if (!e) break;
       seenIds.add(e.id);
-      if (k === 0) { t.heat = e.id === t.lastT ? Math.min(t.heatMax, (t.heat || 0) + eRate(t) * 1.5) : 0; t.lastT = e.id; t.ang = Math.atan2(e.y - t.y, e.x - t.x); }
+      if (k === 0) {
+        if (e.id === t.lastT) {
+          t.overheat = (t.overheat ?? 0) + (solarActive ? 0 : eRate(t) * 1.1 * (1 - annexBonuses(S.annex).heatCoolBonus * .5));
+        } else {
+          t.overheat = Math.max(0, (t.overheat ?? 0) - eRate(t) * 0.8);
+        }
+        t.heat = Math.min(t.heatMax, t.overheat ?? 0);
+        t.lastT = e.id; t.ang = Math.atan2(e.y - t.y, e.x - t.x);
+      }
       const a = Math.atan2(e.y - t.y, e.x - t.x), cx = Math.cos(a), cy = Math.sin(a), L = R + 10;
       beamHits.length = 0;
       near(t.x, t.y, L + 60, o => {
@@ -633,12 +866,19 @@ function towerAct(t: Tower, dt: number) {
         if (al >= 0 && al <= L && Math.abs(dx * cy - dy * cx) < BT[o.t].r + 4) beamHits.push([al, o]);
       });
       beamHits.sort((p, q) => p[0] - q[0]);
-      const dmg = Math.max(1, Math.floor(eDmg(t) * (1 + (t.heat || 0)))), cap = Math.min(beamHits.length, ePierce(t));
+      const baseDmg = Math.max(1, Math.floor(eDmg(t) * (1 + (t.heat || 0))));
+      const dmg = k === 0 ? baseDmg : Math.max(1, Math.floor(baseDmg * .45));
+      const cap = Math.min(beamHits.length, ePierce(t));
       for (let i = 0; i < cap; i++) hit(beamHits[i][1], dmg, eKind(t), t, t.blimpMul);
       t.beams.push([t.x + cx * L, t.y + cy * L]);
     }
-    if (!t.beams.length) { t.heat = 0; return; }
+    if (!t.beams.length) { t.heat = 0; t.overheat = Math.max(0, (t.overheat ?? 0) - dt); return; }
     t.cd = eRate(t); t.beamT = .2; resConsume(S, t);
+    if (!solarActive && (t.overheat ?? 0) >= t.heatMax + 0.8) {
+      t.coolT = t.up[1] >= 2 ? 0.9 : 1.5;
+      t.overheat = 0; t.heat = 0;
+      floatTxt(t.x, t.y - 20, 'SURCHAUFFE !', '#38bdf8', 1.1);
+    }
     play('zap', .1, .35);
   } else if (t.mode === 'push') {
     const cap = ePierce(t);
@@ -650,7 +890,7 @@ function towerAct(t: Tower, dt: number) {
       if (BT[e.t].blimp ? t.pushB : e.pushed < 8) tmpEnemies.push(e);
     });
     if (!tmpEnemies.length) return;
-    t.cd = eRate(t); resConsume(S, t); resConsume(S, t);
+    t.cd = eRate(t); resConsume(S, t);
     for (const e of tmpEnemies) {
       if (BT[e.t].blimp) { e.d = Math.max(0, e.d - 15); posAt(S.m.P[e.p], e.d, e); continue; }
       e.d = Math.max(0, e.d - t.push); e.pushed++; // plafond de 8 poussées : évite de bloquer une bulle à l'infini
@@ -770,31 +1010,36 @@ function droneAct(t: Tower, dt: number) {
 
 // ---------- Capacités ----------
 export function abilityGroups() {
-  const groups: { k: string; towers: Tower[]; ready: boolean; frac: number; type: string }[] = [];
+  const groups: { k: string; towers: Tower[]; ready: boolean; frac: number; type: string; cost: number; affordable: boolean }[] = [];
   if (!active) return groups;
   for (const t of S.towers) {
     if (!t.ab) continue;
     let g = groups.find(x => x.k === t.ab);
-    if (!g) groups.push(g = { k: t.ab, towers: [], ready: false, frac: 1, type: t.type });
+    const cost = abilityCost(t.ab, S.wave, S.MD.noCash);
+    if (!g) groups.push(g = { k: t.ab, towers: [], ready: false, frac: 1, type: t.type, cost, affordable: S.money >= cost });
     g.towers.push(t);
     const f = Math.max(0, t.abCd) / ABIL[t.ab].cd;
-    g.frac = Math.min(g.frac, f); g.ready ||= f <= 0;
+    g.frac = Math.min(g.frac, f); g.ready ||= f <= 0 && !t.sabotaged;
   }
   return groups;
 }
 export function useAbilityGroup(k: string) {
-  const t = S.towers.filter(x => x.ab === k).sort((a, b) => a.abCd - b.abCd)[0];
+  const t = S.towers.filter(x => x.ab === k && !x.sabotaged).sort((a, b) => a.abCd - b.abCd)[0];
   if (t) useAbility(t);
 }
 function useAbility(t: Tower) {
   if (!active || S.over || !t.ab || t.abCd > 0) return;
+  if (t.sabotaged || (t.disabledT ?? 0) > 0) { play('error'); floatTxt(t.x, t.y - 24, 'Tour désactivée !', '#ff5a5a', 1.1); return; }
+  const cost = abilityCost(t.ab, S.wave, S.MD.noCash);
+  if (S.money < cost) { play('error'); floatTxt(t.x, t.y - 24, `Coût : ${cost} $`, '#ff5a5a', 1.2); return; }
+  S.money -= cost;
   t.abCd = ABIL[t.ab].cd; play('ability');
   profile.stats.abilities++;
-  S.banner = { txt: ABIL[t.ab].n + ' !', t: 1.4 };
+  S.banner = { txt: ABIL[t.ab].n + (cost ? ` (-${cost} $)` : ' !'), t: 1.4 };
   switch (t.ab) {
     case 'rafale': t.boostT = 8; t.boostMul = .25; break;
     case 'tempete': t.boostT = 10; t.boostMul = .2; break;
-    case 'solaire': t.boostT = 6; t.boostMul = .25; break;
+    case 'solaire': t.boostT = 6; t.boostMul = .285; t.coolT = 0; t.overheat = 0; break;
     case 'mortel': t.boostT = 10; t.boostMul = 1; break;
     case 'lames':
       for (let w = 0; w < 3; w++) S.timers.push({ at: S.clock + w * .25, fn: () => {
@@ -833,7 +1078,7 @@ function useAbility(t: Tower) {
     case 'remorquage': {
       let b: Enemy | null = null;
       for (const e of S.enemies) if (e.alive && BT[e.t].blimp && BT[e.t].blimp < 3 && (!b || BT[e.t].rbe > BT[b.t].rbe)) b = e;
-      if (!b) { t.abCd = 0; break; }
+      if (!b) { t.abCd = 0; S.money += cost; break; }
       fx({ k: 'line', x: t.x, y: t.y, x2: b.x, y2: b.y, t: .4, c: '#cfd8e0' });
       b.d = 0; posAt(S.m.P[b.p], 0, b); break;
     }
@@ -847,18 +1092,124 @@ function useAbility(t: Tower) {
   sync();
 }
 
-// ---------- Vagues ----------
+// ---------- Vagues & Turbo analytique ----------
+export function resolveTurboWave() {
+  if (!active || S.over) return;
+  if (!S.running) {
+    S.wave++;
+    S.anomaly = waveAnomaly(S.wave)?.k ?? null;
+  }
+  const waveNum = S.wave;
+  const ev = evaluateWave(S, waveNum, B, profile.mast);
+  const groups = waveGroups(waveNum);
+
+  if (ev.estimatedLivesLost > 0) {
+    S.lives -= ev.estimatedLivesLost;
+    S.leaked += ev.estimatedLivesLost;
+  }
+  if (S.lives <= 0) {
+    S.lives = 0;
+    ui.turboLast = { wave: waveNum, pass: false, marginPct: ev.marginPct, livesLost: ev.estimatedLivesLost, cash: 0, reason: ev.weakestLink };
+    S.queue = []; S.enemies = []; S.projs = []; S.traps = [];
+    ui.waveProg = 0;
+    return endGame(false);
+  }
+
+  // Crédite argent des couches + dorées (bonus fin de vague + mines sont crédités par endWave -> waveRewards)
+  const cashMul = S.MD.noCash ? 0 : B.cash * (S.MD.cashMul ?? 1) * (waveNum > 100 ? .2 : waveNum > 50 ? .5 : 1);
+  let popCash = Math.round(ev.totalRbe * cashMul);
+  let blimps = 0, golds = 0, bosses = 0, hydra = 0, cyber = 0, singularity = 0;
+  for (const g of groups) {
+    const info = BT[g.t];
+    if (info.gold) { golds += g.c; if (!S.MD.noCash) popCash += g.c * (50 + waveNum * 2); }
+    if (info.boss) {
+      bosses += g.c;
+      if (info.boss === 3) hydra += g.c;
+      if (info.boss === 4) cyber += g.c;
+      if (info.boss === 6) singularity += g.c;
+    } else if (info.blimp) {
+      blimps += g.c;
+    }
+  }
+
+  S.money += popCash;
+  S.pops += ev.totalRbe;
+  profile.stats.pops += ev.totalRbe;
+  profile.stats.blimps += blimps;
+  profile.stats.bosses += bosses;
+  profile.stats.hydra += hydra;
+  profile.stats.cyber = (profile.stats.cyber ?? 0) + cyber;
+  profile.stats.singularity = (profile.stats.singularity ?? 0) + singularity;
+  profile.stats.golds += golds;
+
+  for (const sh of ev.towerShares) {
+    const t = S.towers.find(x => x.id === sh.id);
+    if (!t || sh.share <= 0) continue;
+    const d = Math.round(ev.totalRbe * sh.share);
+    t.dealt += d;
+    t.pops += d;
+    profile.mast[t.type] = (profile.mast[t.type] ?? 0) + d;
+  }
+
+  // Fait progresser l'Annexe et les cooldowns pendant la durée équivalente de la vague
+  const simSec = Math.min(35, 10 + groups.length * 4);
+  for (const t of S.towers) {
+    if (t.ab && t.abCd > 0) t.abCd = Math.max(0, t.abCd - simSec);
+    if (t.disabledT && t.disabledT > 0) { t.disabledT = 0; t.sabotaged = false; t.rebootCost = 0; }
+  }
+  if (S.annex?.unlocked) {
+    const prevSilence = quiet;
+    quiet = true;
+    for (let el = 0; el < simSec; el += 0.5) stepAnnex(S, 0.5);
+    quiet = prevSilence;
+  }
+
+  S.queue = []; S.enemies = []; S.projs = []; S.timers = [];
+  ui.waveProg = 1;
+  ui.turboLast = { wave: waveNum, pass: ev.pass, marginPct: ev.marginPct, livesLost: ev.estimatedLivesLost, cash: ev.estCash, reason: ev.weakestLink };
+  endWave();
+  ui.waveProg = 0;
+}
+
+export function runTurboBatch(count = 5) {
+  if (!active || S.over) return;
+  for (let i = 0; i < count; i++) {
+    if (S.over || ui.menu || S.pick) break;
+    const nextW = S.running ? S.wave : S.wave + 1;
+    const ev = evaluateWave(S, nextW, B, profile.mast);
+    if (i > 0 && (ev.wouldLose || isBossWave(nextW))) {
+      toast(isBossWave(nextW) ? `Boss imminent : Vague ${nextW}` : `Arrêt Turbo : Vague ${nextW}`, ev.advice, 'alert-triangle');
+      break;
+    }
+    resolveTurboWave();
+  }
+  sync();
+}
+
 export function startWave() {
   if (!active || S.running || S.over) return;
   if (S.paused) { S.paused = false; ui.paused = false; }
+  if (ui.turbo) { resolveTurboWave(); return; }
   S.wave++; S.queue = buildQueue(S.wave, S.m.P.length).reverse(); S.wt = 0; S.running = true;
-  S.banner = { txt: isBossWave(S.wave) ? 'Vague ' + S.wave + ' — BOSS !' : 'Vague ' + S.wave, t: isBossWave(S.wave) ? 2.6 : 1.6 };
+  waveTotalRbe = S.queue.reduce((a, q) => a + BT[q.t].rbe * (q.fort ? 2 : 1), 0);
+  ui.waveProg = 0;
+  const anom = waveAnomaly(S.wave);
+  S.anomaly = anom?.k ?? null;
+  S.banner = {
+    txt: isBossWave(S.wave) ? 'Vague ' + S.wave + ' : BOSS !' : anom ? `Vague ${S.wave} : ${anom.n}` : 'Vague ' + S.wave,
+    t: isBossWave(S.wave) || anom ? 2.6 : 1.6,
+  };
   play(isBossWave(S.wave) ? 'bigboom' : 'wave'); sync(); ui.waveRev++;
 }
 function waveRewards() {
   const bonus = S.MD.noBonus || S.MD.noCash ? 0 : 100 + S.wave + B.bonus; S.money += bonus;
   profile.stats.waves++;
   if (S.wave % 10 === 0) { profile.tokens += S.di + 1; floatTxt(W / 2, H / 2 + 74, `+${S.di + 1} jeton${S.di ? 's' : ''}`, '#9ad8ff', 1.8, true); }
+  if (S.wave >= 80 && S.annex && !S.annex.unlocked) {
+    S.annex.unlocked = true;
+    toast('Zone 2 débloquée !', 'Annexe Industrielle disponible : construis une chaîne Factorio pour booster le Front.', 'gears');
+    play('win', .8);
+  }
   for (const t of S.towers) {
     if (t.income && t.mode === 'income') { S.money += t.income; floatTxt(t.x, t.y - 24, '+' + t.income + ' $', '#ffe066', 1.4); play('coin', .6); }
     if (t.mode === 'bank') { t.bank = Math.min(t.cap, ((t.bank ?? 0) + t.income) * (1 + t.interest)); floatTxt(t.x, t.y - 24, Math.floor(t.bank) + ' $', '#ffd27a', 1.4); }
@@ -917,7 +1268,7 @@ function endWave() {
   sync(); ui.waveRev++;
 }
 function endGame(win: boolean) {
-  S.over = true; S.running = false; ui.placing = null; selected = null; ui.boss = null;
+  S.over = true; S.running = false; ui.placing = null; pv = null; ui.touchPreview = false; selected = null; ui.boss = null;
   const st = profile.stats;
   if (win && S.daily) {
     profile.wins++;
@@ -936,13 +1287,13 @@ function endGame(win: boolean) {
     if (S.leaked === 0) st.perfect = true;
     play('win');
   } else play('lose');
-  saveProfile(); store.del('bd2-save'); checkAchievements();
+  saveProfile(); deleteSaveSlot('auto'); checkAchievements();
   sync(); touch(); showMenu(win ? 'victory' : 'defeat');
 }
 export function continueFreeplay() { S.over = false; S.freeplay = true; hideMenu(); sync(); ui.waveRev++; saveGame(); }
-export const restart = () => { store.del('bd2-save'); newGame(S.mi, S.di, S.mode, S.daily); };
-export function playDaily() { const d = dailyOf(today()); store.del('bd2-save'); newGame(d.mi, d.di, d.mode, today()); }
-export function quitToMenu() { if (active && !S.over) saveGame(); active = false; ui.active = false; selected = null; ui.placing = null; showMenu('main'); }
+export const restart = () => { deleteSaveSlot('auto'); newGame(S.mi, S.di, S.mode, S.daily); };
+export function playDaily() { const d = dailyOf(today()); deleteSaveSlot('auto'); newGame(d.mi, d.di, d.mode, today()); }
+export function quitToMenu() { if (active && !S.over) saveGame(); active = false; ui.active = false; selected = null; ui.placing = null; pv = null; ui.touchPreview = false; showMenu('main'); }
 export function cycleSpeed() {
   if (!active) return;
   const speeds = [1, 2, 3, 5];
@@ -989,12 +1340,45 @@ function bossAct(e: Enemy, dt: number): number {
     floatTxt(e.x, e.y - 30, 'IMPULSION IEM !', '#00f0ff', 1.5, true);
     for (const t of S.towers) {
       if ((t.x - e.x) ** 2 + (t.y - e.y) ** 2 <= (240 + 20) ** 2) {
-        const isShielded = S.towers.some(r => r.type === 'radar' && r.decamo && (r.x - t.x) ** 2 + (r.y - t.y) ** 2 <= r.range ** 2);
-        if (isShielded) {
-          floatTxt(t.x, t.y - 18, 'PARE-FEU !', '#7ad84a', 1.2);
-        } else {
-          t.disabledT = 3.5;
-          fx({ k: 'spark', x: t.x, y: t.y, t: .4 });
+        if (S.wave >= 80) sabotageTower(t, 400);
+        else {
+          const isShielded = S.towers.some(r => r.type === 'radar' && r.decamo && (r.x - t.x) ** 2 + (r.y - t.y) ** 2 <= r.range ** 2);
+          if (isShielded) {
+            floatTxt(t.x, t.y - 18, 'PARE-FEU !', '#7ad84a', 1.2);
+          } else {
+            t.disabledT = 3.5;
+            fx({ k: 'spark', x: t.x, y: t.y, t: .4 });
+          }
+        }
+      }
+    }
+  }
+  if (B.boss === 5) {
+    if (e.shield > 0) e.shield -= dt;
+    if (e.bossT > 6) {
+      e.bossT = 0; e.shield = 1.6;
+      spawn('mecha', e.p, Math.max(0, e.d - 35), false, null, true);
+      spawn('aegis', e.p, Math.max(0, e.d - 55), false, null, false);
+      fx({ k: 'ring', x: e.x, y: e.y, r: 220, t: .5, c: '#dc2626', fill: 'rgba(220,38,38,.22)' });
+      play('bigboom', .55);
+      for (const t of S.towers) {
+        if ((t.x - e.x) ** 2 + (t.y - e.y) ** 2 <= 220 * 220) sabotageTower(t, 550);
+      }
+    }
+  }
+  if (B.boss === 6) {
+    if (e.shield > 0) e.shield -= dt;
+    e.phase = e.bossT > 4.2 && e.bossT <= 5.4 ? 1 : 0;
+    if (e.bossT > 5.5) {
+      e.bossT = 0; e.shield = 1.1;
+      spawn('ddt', e.p, Math.max(0, e.d - 30), true, null, false);
+      spawn('phantom_blimp', e.p, Math.max(0, e.d - 50), false, null, false);
+      fx({ k: 'ring', x: e.x, y: e.y, r: 230, t: .55, c: '#f43f5e', fill: 'rgba(244,63,94,.2)' });
+      floatTxt(e.x, e.y - 34, 'DISTORSION !', '#fb7185', 1.4, true);
+      play('bigboom', .6);
+      for (const o of S.enemies) {
+        if (o !== e && o.alive && !BT[o.t].boss && (o.x - e.x) ** 2 + (o.y - e.y) ** 2 <= 200 * 200) {
+          o.d = Math.min(S.m.P[o.p].len - 20, o.d + 45);
         }
       }
     }
@@ -1018,23 +1402,69 @@ function update(dt: number) {
     while (S.queue.length && S.queue[S.queue.length - 1].time <= S.wt) { const q = S.queue.pop()!; spawn(q.t, q.p, 0, q.camo, q.rg ? q.t : null, q.fort); }
     if (S.MD.k === 'apoc' && !S.queue.length && S.wt > 3) apocNext();
   }
-  const fast = S.MD.fastBubbles ? 1.4 : 1;
+  let fast = S.MD.fastBubbles ? 1.4 : 1;
+  const anom = waveAnomaly(S.wave);
+  if (anom?.speedMul) fast *= anom.speedMul;
+  if (S.wave > 80) fast *= 1 + Math.min(0.45, (S.wave - 80) * 0.008);
   let boss: Enemy | null = null;
   for (const e of S.enemies) {
     if (!e.alive) continue;
+    if (e.hitFlash && e.hitFlash > 0) e.hitFlash = Math.max(0, e.hitFlash - dt);
     const B = BT[e.t];
     let m = 1;
     if (B.boss) { m *= bossAct(e, dt); if (!boss || BT[e.t].hp > BT[boss.t].hp) boss = e; }
-    if (B.ghost) { e.bossT += dt; e.phase = e.bossT % 3.2 > 2.2 ? 1 : 0; }
-    if (e.frz > 0) { e.frz -= dt; if ((!B.blimp || e.hard) && !B.boss) m = 0; if (e.frz <= 0) { e.hard = false; if (e.chill) { e.slowT = 2.5; e.slowF = .5; } } }
-    if (e.slowT > 0) { e.slowT -= dt; m = Math.min(m, B.boss ? Math.max(.7, e.slowF) : e.slowF); }
+    if (e.t === 'titan_shield') {
+      e.bossT += dt;
+      if (e.bossT > 4.5) {
+        e.bossT = 0;
+        let given = 0;
+        for (const o of S.enemies) {
+          if (given >= 3) break;
+          if (o !== e && o.alive && !BT[o.t].boss && o.shield <= 0 && (o.x - e.x) ** 2 + (o.y - e.y) ** 2 <= 130 * 130) {
+            o.shield = 0.9; given++;
+          }
+        }
+        if (given) fx({ k: 'ring', x: e.x, y: e.y, r: 130, t: .4, c: '#c084fc' });
+      }
+    }
+    if (B.unit) {
+      e.bossT += dt;
+      if (e.t === 'parasite' && e.d > S.m.P[e.p].len * .5) m *= 1.35;
+      if ((e.t === 'drone_emp' || e.t === 'saboteur') && e.bossT > (e.t === 'saboteur' ? 4.8 : 4.5)) {
+        e.bossT = 0;
+        const rad = e.t === 'saboteur' ? 170 : 130;
+        const cap = e.t === 'saboteur' ? 2 : 1;
+        let hitN = 0;
+        for (const t of S.towers) {
+          if (hitN >= cap) break;
+          if ((t.x - e.x) ** 2 + (t.y - e.y) ** 2 <= rad * rad && sabotageTower(t, e.t === 'saboteur' ? 450 : 250)) hitN++;
+        }
+        if (hitN) fx({ k: 'ring', x: e.x, y: e.y, r: rad, t: .4, c: '#0ea5e9', fill: 'rgba(14,165,233,.15)' });
+      }
+      if (e.t === 'aegis' && e.bossT > 4.0) {
+        e.bossT = 0;
+        let given = 0;
+        for (const o of S.enemies) {
+          if (given >= 4) break;
+          if (o.alive && !BT[o.t].boss && o.shield <= 0 && (o.x - e.x) ** 2 + (o.y - e.y) ** 2 <= 95 * 95) {
+            o.shield = 0.7; given++;
+          }
+        }
+        if (given) fx({ k: 'ring', x: e.x, y: e.y, r: 95, t: .35, c: '#a78bfa' });
+      }
+    }
+    if (!B.boss && e.shield > 0) e.shield = Math.max(0, e.shield - dt);
+    if (B.ghost && !B.boss) { e.bossT += dt; e.phase = e.bossT % 4.5 > 3.5 ? 1 : 0; }
+    const immuneCtrl = e.t === 'behemoth';
+    if (e.frz > 0) { e.frz -= dt; if (!immuneCtrl && (!B.blimp || e.hard) && !B.boss) m = 0; if (e.frz <= 0) { e.hard = false; if (e.chill) { e.slowT = 2.5; e.slowF = .5; } } }
+    if (e.slowT > 0) { e.slowT -= dt; if (!immuneCtrl) m = Math.min(m, B.boss ? Math.max(.7, e.slowF) : e.slowF); }
     if (e.glueT > 0) {
-      e.glueT -= dt; m = Math.min(m, e.glueF);
+      e.glueT -= dt; if (!immuneCtrl) m = Math.min(m, e.glueF);
       if (e.acid && (e.acidT += dt) >= e.acid) { e.acidT = 0; hit(e, B.blimp ? 8 : 1, 'normal', e.glueSrc); }
       if (e.glueT <= 0) { e.acid = 0; e.glueF = 1; }
     }
     if (e.burnT > 0) { e.burnT -= dt; if ((e.burnC += dt) >= 1) { e.burnC = 0; hit(e, 1, 'fire', e.burnSrc); } }
-    if (e.stunT > 0) { e.stunT -= dt; m = 0; }
+    if (e.stunT > 0) { e.stunT -= dt; if (!immuneCtrl) m = 0; }
     if (!e.alive) continue;
     if (e.rg && !BT[e.t].blimp && (e.rgT += dt) > 3) { const n = regrowNext(e.t, e.rg); if (n) { e.t = n; e.hp = e.maxHp = BT[n].hp; } e.rgT = 0; }
     const P = S.m.P[e.p];
@@ -1049,11 +1479,20 @@ function update(dt: number) {
     posAt(P, e.d, e);
   }
   if (!boss) { if (ui.boss) ui.boss = null; }
-  else if (!ui.boss || ui.boss.name !== BT[boss.t].n) ui.boss = { name: BT[boss.t].n, hp: boss.hp, max: boss.maxHp, shield: boss.shield > 0 };
+  else if (!ui.boss || ui.boss.name !== BT[boss.t].n) ui.boss = { name: BT[boss.t].n, hp: boss.hp, max: boss.maxHp, shield: boss.shield > 0, bossNum: BT[boss.t].boss };
   else { const u = ui.boss, sh = boss.shield > 0; if (u.hp !== boss.hp) u.hp = boss.hp; if (u.max !== boss.maxHp) u.max = boss.maxHp; if (u.shield !== sh) u.shield = sh; }
+  if (S.running && waveTotalRbe > 0) {
+    let rem = 0;
+    for (const q of S.queue) rem += BT[q.t].rbe * (q.fort ? 2 : 1);
+    for (const e of S.enemies) if (e.alive) rem += Math.max(1, BT[e.t].rbe - (BT[e.t].hp - e.hp));
+    ui.waveProg = Math.max(0, Math.min(1, 1 - rem / waveTotalRbe));
+  } else if (!S.running) {
+    ui.waveProg = 0;
+  }
   if (S.lives <= 0) { S.lives = 0; return endGame(false); }
   buildGrid();
   if (S.MD.resources) stepResources(S, dt);
+  if (S.annex?.unlocked) stepAnnex(S, dt);
   applyBuffs();
   for (const t of S.towers) towerAct(t, dt);
   if ((dpsT += dt) >= 1) { // stats lissées sur ~2 s de jeu
@@ -1179,10 +1618,75 @@ export function toggleOverclock() {
 export function towerLinksCount(t: Tower): number {
   return S.res ? S.res.links.filter(l => l.a === t.id || l.b === t.id).length : 0;
 }
+export function cycleSynthRecipe(t: Tower) {
+  if (!active || t.type !== 'res_synth') return;
+  t.synthRecipe = ((t.synthRecipe ?? 0) + 1) % 3;
+  play('click'); sync(); touch();
+}
+export function toggleView(v?: 'front' | 'annex') {
+  if (!active || !S.annex?.unlocked) return;
+  const next = v ?? (S.view === 'annex' ? 'front' : 'annex');
+  if (S.view === next) return;
+  S.view = next;
+  ui.placing = null;
+  pv = null;
+  ui.touchPreview = false;
+  selected = null;
+  selectedAnnex = null;
+  play('click'); sync(); touch();
+}
+export function rotateAnnex(delta = 1) {
+  annexRot = ((annexRot + delta) % 4 + 4) % 4;
+  if (selectedAnnex && selectedAnnex.type !== 'ax_hub') {
+    selectedAnnex.dir = ((selectedAnnex.dir + delta) % 4 + 4) % 4;
+  }
+  play('click'); sync(); touch();
+}
+export function selectAnnexTool(k: string | null) {
+  if (!active || S.over || !S.annex?.unlocked || !k) { ui.placing = null; sync(); return; }
+  if (k === 'ax_delete') { ui.placing = ui.placing === k ? null : k; selectedAnnex = null; play('click'); sync(); touch(); return; }
+  const def = ANNEX_DEFS[k as Exclude<AnnexBuildingType, 'ax_hub'>];
+  if (!def || S.money < def.cost) { play('error'); return; }
+  ui.placing = ui.placing === k ? null : k; selectedAnnex = null; play('click'); sync(); touch();
+}
+export function setAnnexRecipe(b: AnnexBuilding, r: AnnexRecipe) {
+  if (!active || b.type !== 'ax_assembler') return;
+  b.recipe = r;
+  b.prog = 0;
+  play('click'); sync(); touch();
+}
+export function sellAnnexSelected() {
+  if (!active || !S.annex || !selectedAnnex || selectedAnnex.type === 'ax_hub') return;
+  const ref = removeAnnexBuilding(S, selectedAnnex.gx, selectedAnnex.gy);
+  if (ref > 0) { play('sell'); selectedAnnex = null; sync(); touch(); }
+}
+
+export function deselect() {
+  if (!active) return;
+  selected = null;
+  selectedAnnex = null;
+  ui.placing = null;
+  pv = null;
+  ui.touchPreview = false;
+  S.aim = null;
+  if (S.res) S.res.wiringFrom = null;
+  play('click');
+  sync();
+  touch();
+}
+
+export function confirmTouchPlace() {
+  if (!active || S.over || ui.menu || !pv || !ui.placing) return;
+  const { x, y } = pv;
+  clickBoard(x, y, false);
+}
+
 export function selectPlace(k: string | null) {
   pv = null;
+  ui.touchPreview = false;
   if (active && S.res) S.res.wiringFrom = null;
   if (!active || S.over || !k) { ui.placing = null; sync(); return; }
+  if (k.startsWith('ax_')) return selectAnnexTool(k);
   if (k === 'wire') return toggleWireTool();
   const trap = k.startsWith('trap:'), cost = trap ? TRAPS[k.slice(5)].cost : TOWERS[k].cost;
   if (S.money < priceOf(cost) || (!trap && !towerOk(k))) { play('error'); return; }
@@ -1192,7 +1696,7 @@ export function placeTower(k: string, x: number, y: number): Tower | null {
   const c = priceOf(TOWERS[k].cost);
   if (S.money < c || !canPlace(x, y, k)) return null;
   S.money -= c;
-  const t = makeTower(k, x, y); t.spent = c; S.towers.push(t);
+  const t = makeTower(k, x, y); t.spent = c; t.popAnim = 0.22; S.towers.push(t);
   profile.stats.towers++;
   play('place'); fx({ k: 'ring', x, y, r: 26, t: .3, c: '#fff' });
   return t;
@@ -1243,17 +1747,48 @@ function onDevmode(e: KeyboardEvent) {
   saveProfile(); ui.shop++;
 }
 export function toggleTurbo() {
-  if (!active || !profile.ach.devmode) return;
+  if (!active || S.over) return;
   ui.turbo = !ui.turbo; play('click');
+  if (ui.turbo && S.running) resolveTurboWave();
+  sync();
 }
 
 // Au doigt, rien ne survole : une première touche montre la tour et sa portée, une seconde au même endroit la pose.
 let pv: { x: number; y: number } | null = null;
+function clickAnnex(x: number, y: number, shift: boolean) {
+  const A = S.annex;
+  if (!A || !A.unlocked) return;
+  const gx = Math.floor(x / AX_CELL), gy = Math.floor(y / AX_CELL);
+  if (gx < 0 || gy < 0 || gx >= AX_COLS || gy >= AX_ROWS) return;
+  const placing = ui.placing;
+  if (placing === 'ax_delete') {
+    const ref = removeAnnexBuilding(S, gx, gy);
+    if (ref > 0) play('sell'); else play('error');
+    sync(); touch(); return;
+  }
+  if (placing?.startsWith('ax_')) {
+    const type = placing as Exclude<AnnexBuildingType, 'ax_hub'>;
+    const def = ANNEX_DEFS[type];
+    const b = placeAnnexBuilding(S, type, gx, gy, annexRot, def.cost);
+    if (b) {
+      play('place');
+      if ((!shift && type !== 'ax_belt') || S.money < def.cost) {
+        if (type !== 'ax_belt') { ui.placing = null; selectedAnnex = b; }
+      }
+    } else play('error');
+    sync(); touch(); return;
+  }
+  selectedAnnex = annexAt(A, gx, gy) ?? null;
+  if (selectedAnnex) play('click');
+  sync(); touch();
+}
 function clickBoard(x: number, y: number, shift: boolean) {
+  if (S.view === 'annex') { clickAnnex(x, y, shift); return; }
   if (S.aim) { S.aim.tx = x; S.aim.ty = y; S.aim = null; play('click'); return; }
   const placing = ui.placing;
   if (placing === 'wire' && S.res) {
-    const hitT = S.towers.find(t => Math.hypot(t.x - x, t.y - y) < 28);
+    const rWire = touchUI ? 38 : 28;
+    const hitT = S.towers.find(t => Math.hypot(t.x - x, t.y - y) < rWire);
     if (!hitT) {
       if (S.res.wiringFrom !== null) S.res.wiringFrom = null;
       else ui.placing = null;
@@ -1277,10 +1812,11 @@ function clickBoard(x: number, y: number, shift: boolean) {
     }
     sync(); touch(); return;
   }
-  if (placing && touchUI && (!pv || Math.hypot(pv.x - x, pv.y - y) > 22)) {
-    pv = { x, y }; Object.assign(mouse, pv, { in: true }); play('click'); return;
+  if (placing && touchUI && (!pv || Math.hypot(pv.x - x, pv.y - y) > 36)) {
+    pv = { x, y }; ui.touchPreview = true; Object.assign(mouse, pv, { in: true }); play('click'); return;
   }
   pv = null;
+  ui.touchPreview = false;
   if (placing?.startsWith('trap:')) {
     const k = placing.slice(5) as Trap['k'];
     if (placeTrap(k, x, y)) { if (!shift || S.money < priceOf(TRAPS[k].cost)) ui.placing = null; } else play('error');
@@ -1289,7 +1825,8 @@ function clickBoard(x: number, y: number, shift: boolean) {
     if (t) { if (!shift || S.money < priceOf(TOWERS[placing].cost)) { ui.placing = null; selected = t; } }
     else play('error');
   } else {
-    selected = S.towers.find(t => Math.hypot(t.x - x, t.y - y) < 24) || S.towers.find(t => t.mode === 'plane' && Math.hypot(t.px - x, t.py - y) < 26) || null;
+    const rSel = touchUI ? 34 : 24, rPlane = touchUI ? 34 : 26;
+    selected = S.towers.find(t => Math.hypot(t.x - x, t.y - y) < rSel) || S.towers.find(t => t.mode === 'plane' && Math.hypot(t.px - x, t.py - y) < rPlane) || null;
     if (selected) play('click');
   }
   sync(); touch();
@@ -1298,10 +1835,50 @@ function clickBoard(x: number, y: number, shift: boolean) {
 // ---------- Rendu de la partie ----------
 let sorted: Tower[] = [], sortedN = -1, sortedOf: Tower[] | null = null; // tours triées de haut en bas, retriées quand la liste change
 const blimpsDraw: Enemy[] = [];
+let dpr = 1;
+function resizeCanvas() {
+  if (!cv) return;
+  dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+  if (cv.width !== W * dpr || cv.height !== H * dpr) {
+    cv.width = W * dpr;
+    cv.height = H * dpr;
+  }
+}
 function draw(now: number) {
+  resizeCanvas();
   const tm = now / 1000, g = ctx, shaking = shake > .4;
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (S.view === 'annex' && S.annex?.unlocked) {
+    drawAnnex(g, S, tm, mouse, ui.placing, annexRot, selectedAnnex);
+    if (S.banner && (S.banner.t -= 1 / 60) > 0) {
+      g.globalAlpha = Math.min(1, S.banner.t * 2); g.font = '900 36px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.lineWidth = 6; g.strokeStyle = '#0f172a'; g.strokeText(S.banner.txt, W / 2, 54); g.fillStyle = '#ffd84a'; g.fillText(S.banner.txt, W / 2, 54);
+      g.globalAlpha = 1;
+    }
+    if (S.paused && !S.over) { g.fillStyle = 'rgba(0,0,0,.35)'; g.fillRect(0, 0, W, H); }
+    return;
+  }
   if (shaking) { g.save(); g.translate((Math.random() - .5) * shake, (Math.random() - .5) * shake); shake *= .86; } else shake = 0;
   g.drawImage(S.bg, 0, 0);
+  // Chevrons animés d'entrée des chemins avant et pendant le début des vagues
+  if (!S.running || S.wt < 6) {
+    const pulse = 0.45 + 0.35 * Math.sin(tm * 4.5);
+    g.save();
+    g.strokeStyle = `rgba(255, 224, 102, ${pulse})`;
+    g.lineWidth = 3;
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+    for (const P of S.m.P) {
+      for (const offset of [22, 42]) {
+        const q = posAt(P, Math.min(P.len - 10, offset), pt());
+        if (q.x < 6 || q.y < 6 || q.x > W - 6 || q.y > H - 6) continue;
+        g.save(); g.translate(q.x, q.y); g.rotate(q.a);
+        g.beginPath(); g.moveTo(-6, -6); g.lineTo(3, 0); g.lineTo(-6, 6); g.stroke();
+        g.restore();
+      }
+    }
+    g.restore();
+  }
   if (S.MD.resources) drawDeposits(g, S, tm, ui.placing);
   for (const tr of S.traps) {
     g.save();
@@ -1331,9 +1908,20 @@ function draw(now: number) {
     const B = BT[e.t];
     if (B.blimp) { blimpsDraw.push(e); continue; }
     if (e.phase > 0) g.globalAlpha = .3;
-    const c = bubbleSprite(e.t, e.camo, !!e.rg);
-    g.drawImage(c, e.x - c.width / 2, e.y - c.height / 2 + 2);
+    const c = B.unit ? unitSprite(e.t, e.camo, !!e.rg) : bubbleSprite(e.t, e.camo, !!e.rg);
+    if (B.unit) {
+      g.save(); g.translate(e.x, e.y); g.rotate(e.a);
+      g.drawImage(c, -c.width / 2, -c.height / 2);
+      if (e.hitFlash && e.hitFlash > 0) {
+        g.fillStyle = 'rgba(255,255,255,.45)';
+        g.beginPath(); g.arc(0, 0, B.r, 0, TAU); g.fill();
+      }
+      g.restore();
+    } else {
+      g.drawImage(c, e.x - c.width / 2, e.y - c.height / 2 + 2);
+    }
     g.globalAlpha = 1;
+    if (e.shield > 0) { g.strokeStyle = 'rgba(167,139,250,.85)'; g.lineWidth = 2.5; g.beginPath(); g.arc(e.x, e.y, B.r + 5, 0, TAU); g.stroke(); }
     if (e.fort) { g.strokeStyle = '#d7dde3'; g.lineWidth = 3; g.beginPath(); g.ellipse(e.x, e.y, B.r + 2, B.r * 1.15 + 2, 0, 0, TAU); g.stroke(); }
     if (e.t === 'ceramic' && e.hp < e.maxHp) {
       g.strokeStyle = 'rgba(40,20,5,.8)'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(e.x - 6, e.y - 8); g.lineTo(e.x, e.y - 1); g.lineTo(e.x - 3, e.y + 6);
@@ -1349,7 +1937,13 @@ function draw(now: number) {
   for (const e of blimpsDraw) {
     const B = BT[e.t], c = blimpSprite(e.t);
     g.save(); g.translate(e.x, e.y); g.rotate(e.a);
+    if (e.phase > 0) g.globalAlpha = .35;
     g.drawImage(c, -c.width / 2 - B.r * .12, -c.height / 2);
+    g.globalAlpha = 1;
+    if (e.hitFlash && e.hitFlash > 0) {
+      g.fillStyle = 'rgba(255,255,255,.32)';
+      g.beginPath(); g.ellipse(0, 0, B.r * 1.15, B.r * .56, 0, 0, TAU); g.fill();
+    }
     if (e.fort) { g.strokeStyle = '#d7dde3'; g.lineWidth = 4; g.beginPath(); g.ellipse(0, 0, B.r * 1.25, B.r * .65, 0, 0, TAU); g.stroke(); }
     if (e.glueT > 0) { g.fillStyle = 'rgba(120,220,60,.45)'; g.beginPath(); g.ellipse(0, 0, B.r, B.r * .5, 0, 0, TAU); g.fill(); }
     if (e.frz > 0 || e.slowT > 0) { g.fillStyle = 'rgba(190,240,255,.35)'; g.beginPath(); g.ellipse(0, 0, B.r * 1.2, B.r * .6, 0, 0, TAU); g.fill(); }
@@ -1417,7 +2011,25 @@ function draw(now: number) {
         for (let a = 0; a <= TAU + .01; a += .1) g.lineTo(mouse.x + 150 * Math.sin(a), mouse.y + 80 * Math.sin(2 * a));
         g.stroke(); g.setLineDash([]);
       }
-      g.globalAlpha = ok ? .8 : .4; drawTower(g, ghost, mouse.x, mouse.y, tm); g.globalAlpha = 1;
+      // Lignes de synergie Radar à la pose
+      if (placing === 'radar') {
+        g.strokeStyle = 'rgba(134, 239, 172, .8)'; g.lineWidth = 2; g.setLineDash([5, 5]);
+        for (const t of S.towers) {
+          if (t.mode !== 'support' && (t.x - mouse.x) ** 2 + (t.y - mouse.y) ** 2 <= ghost.range ** 2) {
+            g.beginPath(); g.moveTo(mouse.x, mouse.y); g.lineTo(t.x, t.y); g.stroke();
+          }
+        }
+        g.setLineDash([]);
+      } else {
+        g.strokeStyle = 'rgba(255, 216, 74, .85)'; g.lineWidth = 2; g.setLineDash([5, 5]);
+        for (const r of S.towers) {
+          if (r.mode === 'support' && (r.x - mouse.x) ** 2 + (r.y - mouse.y) ** 2 <= r.range ** 2) {
+            g.beginPath(); g.moveTo(mouse.x, mouse.y); g.lineTo(r.x, r.y); g.stroke();
+          }
+        }
+        g.setLineDash([]);
+      }
+      g.globalAlpha = ok ? .85 : .4; drawTower(g, ghost, mouse.x, mouse.y, tm); g.globalAlpha = 1;
     }
   }
   if (S.banner && (S.banner.t -= 1 / 60) > 0) {
@@ -1495,7 +2107,7 @@ function drawFx(g: CanvasRenderingContext2D) {
 export function showMenu(kind: MenuKind) {
   ui.menu = kind;
   if (active) { S.paused = true; ui.paused = true; }
-  if (kind === 'main') { music('title'); active = false; ui.active = false; selected = null; ui.placing = null; ui.boss = null; ui.paused = false; }
+  if (kind === 'main') { music('title'); active = false; ui.active = false; selected = null; selectedAnnex = null; ui.placing = null; pv = null; ui.touchPreview = false; ui.boss = null; ui.paused = false; }
 }
 // Tant qu'un bonus de vague attend d'être choisi, fermer un menu ramène au choix.
 export function hideMenu() { ui.menu = active && S.pick ? 'perk' : null; if (active) { S.paused = !!ui.menu; ui.paused = S.paused; } }
@@ -1514,13 +2126,15 @@ function onKey(e: KeyboardEvent) {
   if (e.key === 'Escape') {
     if (S.over) return;
     if (ui.menu) hideMenu();
-    else if (ui.placing || selected || S.aim || S.res?.wiringFrom != null) { ui.placing = null; selected = null; S.aim = null; if (S.res) S.res.wiringFrom = null; sync(); touch(); }
+    else if (ui.placing || selected || selectedAnnex || S.aim || S.res?.wiringFrom != null) { ui.placing = null; pv = null; ui.touchPreview = false; selected = null; selectedAnnex = null; S.aim = null; if (S.res) S.res.wiringFrom = null; sync(); touch(); }
     else showMenu('pause');
     return;
   }
   if (ui.menu === 'perk') return choosePerk(+e.key - 1);
   if (ui.menu || S.over) return;
   if (e.code === 'F2') { e.preventDefault(); toggleLive(); return; }
+  if ((e.key === 'x' || e.key === 'X') && S.annex?.unlocked) { e.preventDefault(); toggleView(); return; }
+  if ((e.key === 'r' || e.key === 'R') && S.view === 'annex') { e.preventDefault(); rotateAnnex(e.shiftKey ? -1 : 1); return; }
   if (e.key === ' ') {
     e.preventDefault();
     if (S.paused) { S.paused = false; ui.paused = false; play('click'); sync(); return; }
@@ -1530,22 +2144,38 @@ function onKey(e: KeyboardEvent) {
   if (ai >= 0) { const g = abilityGroups()[ai]; if (g) useAbilityGroup(g.k); return; }
   if (e.key === ',' || e.key === '?') return buyUpgrade(selected, 0);
   if (e.key === '.' || e.key === ';') return buyUpgrade(selected, 1);
-  if ((e.key === 'Delete' || e.key === 'Backspace') && selected) { e.preventDefault(); return sell(selected); }
+  if ((e.key === 'Delete' || e.key === 'Backspace')) {
+    if (S.view === 'annex' && selectedAnnex) { e.preventDefault(); return sellAnnexSelected(); }
+    if (selected) { e.preventDefault(); return sell(selected); }
+  }
   if (e.key === 'Tab' && selected) { e.preventDefault(); cyclePrio(selected); return; }
   const i = HOTKEYS.indexOf(e.code);
-  if (i >= 0 && TOWER_KEYS[i]) selectPlace(TOWER_KEYS[i]);
+  if (i >= 0 && TOWER_KEYS[i] && S.view !== 'annex') selectPlace(TOWER_KEYS[i]);
 }
 
-let last = performance.now(), uiClock = 0, achClock = 0, fpsLast = last;
+let last = performance.now(), uiClock = 0, achClock = 0, fpsLast = last, turboAutoClock = 0;
 function loop(now: number) {
   const dt = Math.min(1 / 30, (now - last) / 1000); last = now;
   if (active) {
     if (S.over || ui.menu) ui.turbo = false;
     quiet = hush.on = ui.turbo && !S.paused;
-    if (quiet) {
-      // Turbo : pas fixes de 1/30 s pendant ~12 ms par image, aucun rendu (le canvas reste figé)
-      const t0 = performance.now();
-      while (!S.over && performance.now() - t0 < 12) update(1 / 30);
+    if (ui.turbo) {
+      // Turbo analytique : garde le canvas vivant et enchaîne les vagues si Auto est actif (s'arrête si risque de défaite)
+      if (!S.paused && !S.over && !ui.menu && S.auto) {
+        turboAutoClock += dt;
+        if (turboAutoClock >= 0.22) {
+          turboAutoClock = 0;
+          const ev = evaluateWave(S, S.wave + 1, B, profile.mast);
+          if (ev.wouldLose) {
+            S.auto = false;
+            toast(`Auto arrêté : Vague ${S.wave + 1}`, ev.advice, 'alert-triangle');
+            sync();
+          } else {
+            resolveTurboWave();
+          }
+        }
+      }
+      draw(now);
     } else {
       if (!S.paused && !S.over) for (let i = 0; i < S.speed && !S.over; i++) update(dt);
       draw(now);
@@ -1555,6 +2185,8 @@ function loop(now: number) {
     frames++; if ((fpsT += (now - fpsLast) / 1000) >= 1) { fps = Math.round(frames / fpsT); frames = 0; fpsT = 0; } fpsLast = now;
     if ((achClock += dt) > 1) { achClock = 0; profile.stats.maxMoney = Math.max(profile.stats.maxMoney, S.money); checkAchievements(); }
   } else {
+    resizeCanvas();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const th = MAPS[ui.mapSel].thumb;
     if (th) ctx.drawImage(th, 0, 0);
   }
@@ -1564,11 +2196,57 @@ function loop(now: number) {
 // Branche le moteur sur le canvas ; appelé une fois par App.svelte.
 export function attach(canvas: HTMLCanvasElement) {
   cv = canvas; ctx = canvas.getContext('2d', { alpha: false }) ?? ctx2d(canvas); // opaque : le GPU n'a pas à mélanger avec la page
-  cv.addEventListener('pointerdown', ev => { const t = ev.pointerType === 'touch'; if (t !== touchUI) { touchUI = t; hint(); } });
-  cv.addEventListener('pointermove', ev => { Object.assign(mouse, canvasPos(ev)); mouse.in = true; });
+  resizeCanvas();
+  let touchDragging = false, touchHadPv = false;
+  cv.addEventListener('pointerdown', ev => {
+    const t = ev.pointerType === 'touch'; if (t !== touchUI) { touchUI = t; hint(); }
+    if (t && active && !S.over && !ui.menu && ui.placing && S.view === 'front' && ui.placing !== 'wire') {
+      touchDragging = true;
+      touchHadPv = !!pv;
+      const p = canvasPos(ev);
+      const oy = Math.max(18, p.y - 32);
+      Object.assign(mouse, { x: p.x, y: oy, in: true });
+      pv = { x: p.x, y: oy };
+      ui.touchPreview = true;
+    }
+    if (active && !S.over && !ui.menu && S.view === 'annex' && ev.button === 0 && (ui.placing === 'ax_belt' || ui.placing === 'ax_delete')) {
+      beltPainting = true;
+    }
+  });
+  addEventListener('pointerup', () => { beltPainting = false; touchDragging = false; });
+  cv.addEventListener('pointermove', ev => {
+    const p = canvasPos(ev);
+    if (touchDragging && ev.pointerType === 'touch' && ui.placing && S.view === 'front') {
+      const oy = Math.max(18, p.y - 32);
+      Object.assign(mouse, { x: p.x, y: oy, in: true });
+      pv = { x: p.x, y: oy };
+      return;
+    }
+    Object.assign(mouse, p); mouse.in = true;
+    if (beltPainting && active && !S.over && !ui.menu && S.view === 'annex' && S.annex?.unlocked) {
+      const gx = Math.floor(mouse.x / AX_CELL), gy = Math.floor(mouse.y / AX_CELL);
+      if (ui.placing === 'ax_belt') {
+        if (placeAnnexBuilding(S, 'ax_belt', gx, gy, annexRot, ANNEX_DEFS.ax_belt.cost)) { play('place', .35); sync(); }
+      } else if (ui.placing === 'ax_delete') {
+        if (removeAnnexBuilding(S, gx, gy) > 0) { play('sell', .35); sync(); }
+      }
+    }
+  });
   cv.addEventListener('pointerleave', ev => { if (ev.pointerType !== 'touch') mouse.in = false; }); // au doigt, l'aperçu reste après la touche
-  cv.addEventListener('contextmenu', ev => { ev.preventDefault(); ui.placing = null; selected = null; if (active) { S.aim = null; if (S.res) S.res.wiringFrom = null; sync(); } touch(); });
-  cv.addEventListener('click', ev => { if (active && !S.over && !ui.menu) { const p = canvasPos(ev); clickBoard(p.x, p.y, ev.shiftKey); } });
+  cv.addEventListener('contextmenu', ev => { ev.preventDefault(); ui.placing = null; pv = null; ui.touchPreview = false; selected = null; selectedAnnex = null; beltPainting = false; touchDragging = false; if (active) { S.aim = null; if (S.res) S.res.wiringFrom = null; sync(); } touch(); });
+  cv.addEventListener('click', ev => {
+    if (active && !S.over && !ui.menu) {
+      const p = canvasPos(ev);
+      if (touchUI && pv && ui.placing && S.view === 'front' && ui.placing !== 'wire') {
+        if (!touchHadPv) { touchHadPv = true; return; }
+        if (Math.hypot(p.x - pv.x, (p.y - 32) - pv.y) < 42 || Math.hypot(p.x - pv.x, p.y - pv.y) < 42) {
+          clickBoard(pv.x, pv.y, ev.shiftKey);
+          return;
+        }
+      }
+      clickBoard(p.x, p.y, ev.shiftKey);
+    }
+  });
 
   let bgWorker: Worker | null = null;
   try {
