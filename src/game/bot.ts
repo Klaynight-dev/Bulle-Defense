@@ -5,13 +5,14 @@
 // amélioration, notée sur la meilleure suite d'améliorations qu'elle ouvre) qui comble le plus
 // gros manque par dollar. Quand la défense est assurée, l'argent part dans l'économie.
 // Banc d'essai : node scripts/bot-bench.mjs
-import { BT, H, MODES, TOWERS, TOWER_KEYS, TRAPS, W, buildQueue, isBossWave, pathDist, posAt, terrainOk } from './data';
+import { BT, H, MODES, TOWERS, TOWER_KEYS, TRAPS, W, buildQueue, isBossWave, pathDist, posAt, terrainOk, waveAnomaly } from './data';
 import {
-  abilityGroups, buyUpgrade, canPlace, placeTower, placeTrap, priceOf, sell, sellValue, startWave, towerOk, upState, useAbilityGroup, withdraw,
+  abilityGroups, buyUpgrade, canPlace, placeTower, placeTrap, priceOf, rebootTower, sell, sellValue, startWave, toggleOverclock, towerOk, upState, useAbilityGroup, withdraw,
 } from './engine';
+import { ANNEX_DEFS, annexAt, canPlaceAnnex, placeAnnexBuilding } from './annex';
 import { ghostTower } from './render';
 import { LINK_MAX_DIST, RES_BUILDING, TOWER_RES_REQ, canPayRes, isResBuilding, toggleLink, upgradeResCost } from './resources';
-import type { Buffs, Game, Kind, MapDef, Tower, Trap } from './types';
+import type { AnnexBuildingType, AnnexRecipe, Buffs, Game, Kind, MapDef, Tower, Trap } from './types';
 
 // Bulles qui résistent à certains dégâts : il faut des tours capables de les toucher, elles.
 const RES = ['lead', 'black', 'white', 'purple', 'zebra'];
@@ -110,7 +111,7 @@ function resists(kind: string | undefined) {
 // Contribution d'une tour à chaque catégorie de chaque chemin, selon sa couverture cov[p] (px).
 function contrib(t: Tower, bf: Buffs, cov: number[]): Vec {
   const v = zero();
-  if (t.mode === 'support' || isEco(t)) return v;
+  if (t.mode === 'support' || isEco(t) || isResBuilding(t.type)) return v;
   const r = t.rate * bf.rate, d = t.dmg + (t.dmg > 0 ? bf.dmg : 0), p = t.pierce + bf.pierce, m = t.multi || 1;
   let kind = t.kind === 'sharp' && bf.armor ? 'normal' : t.kind;
   const crit = 1 + 4 * (t.critChance || 0), bm = t.blimpMul || 1;
@@ -139,7 +140,12 @@ function contrib(t: Tower, bf: Buffs, cov: number[]): Vec {
     case 'factory': dps = d * p / r * .6 + (t.pileBoom ? 3 / r : 0); bdps = d / r * .5; camo = true; break;
     case 'mortar': dps = d * 4 / r + (t.burn ? 3 / r : 0) + (t.stun ? 2 / r : 0); bdps = d / r; camo = true; kind = 'explo'; break;
     case 'flame': dps = d * Math.min(p, 6) / r + (t.burn ? t.burn * Math.min(p, 6) / r * .4 : 0); bdps = d / r * bm; break;
-    case 'beam': dps = d * (1 + t.heatMax * .3) * Math.min(p, 4) * m / r; bdps = d * (1 + t.heatMax) * m / r * bm; break;
+    case 'beam': {
+      const effM = (1 + (m - 1) * .45) * (t.up[1] >= 2 ? .84 : .72);
+      dps = d * (1 + t.heatMax * .3) * Math.min(p, 4) * effM / r;
+      bdps = d * (1 + t.heatMax) * effM / r * bm;
+      break;
+    }
     case 'chain': dps = d * p / r * .8; bdps = d / r * bm; kind = 'magic'; break;
     case 'plane':
       dps = d * p * t.burst / r * .25 + (t.missiles ? 10 : 0) + (t.bombs ? 8 + (t.up[1] > 3 ? 6 : 0) : 0);
@@ -178,7 +184,23 @@ function buffsAt(towers: Tower[], x: number, y: number): Buffs {
 }
 
 // ---------- Ce que demandent les prochaines vagues ----------
-const layersOf = (t: string, b: string): number => (t === b ? BT[t].hp : 0) + BT[t].kids.reduce((a, c) => a + layersOf(c, b), 0);
+const layersCache = new Map<string, number>();
+function matchesResUnit(t: string, b: string): boolean {
+  if (t === b) return true;
+  if (!BT[t].unit) return false;
+  return (b === 'lead' && BT[t].immune.includes('sharp'))
+    || (b === 'black' && BT[t].immune.includes('explo'))
+    || (b === 'white' && BT[t].immune.includes('cold'))
+    || (b === 'purple' && BT[t].immune.includes('magic'));
+}
+function layersOf(t: string, b: string): number {
+  const k = t + ':' + b, hit = layersCache.get(k);
+  if (hit !== undefined) return hit;
+  const self = matchesResUnit(t, b) ? BT[t].hp * (t === 'mecha' || t === 'aegis' || t === 'saboteur' ? 1.35 : 1) : 0;
+  const val = self + BT[t].kids.reduce((a, c) => a + layersOf(c, b), 0);
+  layersCache.set(k, val);
+  return val;
+}
 const blimpPart = (t: string): number => (BT[t].blimp ? BT[t].hp : 0) + BT[t].kids.reduce((a, c) => a + blimpPart(c), 0);
 // Comme dans le moteur : ce que libère un boss descend de 2 crans en Facile, 1 en Moyen.
 const soft = (t: string, boss: number, n = boss < .5 ? 2 : boss < .7 ? 1 : 0): string => n ? soft(BT[t].kids[0] ?? t, boss, n - 1) : t;
@@ -186,35 +208,49 @@ const soft = (t: string, boss: number, n = boss < .5 ? 2 : boss < .7 ? 1 : 0): s
 const blimpWork = (t: string, boss: number): number => (BT[t].blimp ? BT[t].hp * (BT[t].boss ? boss : 1) * 50 * BT[t].s : 0)
   + BT[t].kids.reduce((a, c) => a + blimpWork(BT[t].boss ? soft(c, boss) : c, boss), 0);
 // Ajoute un flux de bulles de type t (bulles/s) sur le chemin o (décalage dans le vecteur).
-function addLayers(v: Vec, o: number, t: string, perSec: number, camo: boolean) {
-  const l = (BT[t].rbe - blimpPart(t)) * perSec;
+function addLayers(v: Vec, o: number, t: string, perSec: number, camo: boolean, hpMul = 1) {
+  const unitMul = (t === 'mecha' || t === 'aegis' || t === 'saboteur' ? 1.35 : 1) * (BT[t].hp > 1 ? hpMul : 1);
+  const l = (BT[t].rbe - blimpPart(t)) * perSec * unitMul;
   v[o] += l; if (camo) v[o + 1] += l;
-  RES.forEach((b, i) => { v[o + 3 + i] += layersOf(t, b) * perSec; });
+  RES.forEach((b, i) => { v[o + 3 + i] += layersOf(t, b) * perSec * hpMul; });
 }
 const needCache = new Map<string, Vec>();
 function waveNeed(S: Game, n: number): Vec {
   const key = S.mi + ':' + S.di + ':' + S.mode + ':' + n + ':' + TUNE.boss + ':' + TUNE.burst;
   const hit = needCache.get(key);
   if (hit) return hit;
-  const v = zero(), q = buildQueue(n, NP), fast = S.MD.fastBubbles ? 1.4 : 1;
+  const anom = waveAnomaly(n);
+  const waveHpMul = n >= 80 ? 1 + (n - 80) * 0.035 : 1;
+  const waveSpdMul = n > 80 ? 1 + Math.min(0.45, (n - 80) * 0.008) : 1;
+  const fast = (S.MD.fastBubbles ? 1.4 : 1) * waveSpdMul * (anom?.k === 'surge' ? 1.22 : 1);
+  const anomBlimpMul = anom?.k === 'armor' ? 1.25 : 1;
+  const anomLayerMul = anom?.k === 'phalanx' ? 1.2 : 1;
+  const v = zero(), q = buildQueue(n, NP);
   const T = (q.length ? q[q.length - 1].time : 0) + 8;
   for (const it of q) {
     const B = BT[it.t], f = it.fort ? 2 : 1, o = it.p * NC, cross = MI!.len[it.p] / (50 * B.s * fast);
     // Dirigeable : il faut lui infliger ses PV pendant sa traversée, soit PV x vitesse (« dégâts/s x px »).
-    // Tempête : bouclier 2,5 s sur 7 (intouchable et 2,5x plus rapide), il faut ~2,4x plus de puissance.
-    // Contre un boss, les tours tirent aussi sur ce qu'il lâche et ratent : il faut une marge en plus (TUNE.boss).
-    if (B.blimp) v[o + 2] += blimpWork(it.t, S.D.boss ?? 1) * f * fast / 1000 * (B.boss === 2 ? 2.4 : 1) * (B.boss ? TUNE.boss : 1);
+    // Tempête : bouclier 2,5 s sur 7. Cyber-Titan (4) : IEM. Oméga-Core (5) : bouclier réactif + sabotage.
+    if (B.blimp) {
+      const bossMul = B.boss === 2 ? 2.4 : B.boss === 5 ? 1.55 : B.boss === 4 ? 1.3 : 1;
+      v[o + 2] += blimpWork(it.t, S.D.boss ?? 1) * f * fast * waveHpMul * anomBlimpMul / 1000 * bossMul * (B.boss ? TUNE.boss : 1);
+    }
     // Ce que les boss lâchent en route (pendant environ la moitié de leur traversée).
     if (B.boss === 1) {
       const t = soft('ceramic', S.D.boss ?? 1);
-      addLayers(v, o, t, 3 / 4, !!it.camo);
-      v[o + LATE] += (BT[t].rbe - blimpPart(t)) * 3 / 4;
+      addLayers(v, o, t, 3 / 4, !!it.camo, waveHpMul);
+      v[o + LATE] += (BT[t].rbe - blimpPart(t)) * 3 / 4 * waveHpMul;
     }
-    if (B.boss === 3) v[o + 2] += cross * .5 / 6 * 2 * blimpWork(soft('d1', S.D.boss ?? 1), 1) * fast / 1000 / 2;
+    if (B.boss === 3) v[o + 2] += cross * .5 / 6 * 2 * blimpWork(soft('d1', S.D.boss ?? 1), 1) * fast * waveHpMul / 1000 / 2;
+    if (B.boss === 5) {
+      addLayers(v, o, 'mecha', 1 / 6, false, waveHpMul * 2);
+      addLayers(v, o, 'aegis', 1 / 6, false, waveHpMul);
+      v[o + LATE] += (BT.mecha.rbe * 2 + BT.aegis.rbe) / 6 * waveHpMul;
+    }
     // Les couches cachées dans un dirigeable sortent au fil de sa traversée, pas toutes au début de la vague.
     // Celles d'un boss sortent d'un coup à sa mort : il faut les éclater en quelques secondes (TUNE.burst).
-    if (B.boss) for (const k of B.kids) addLayers(v, o, soft(k, S.D.boss ?? 1), 1 / TUNE.burst, !!it.camo);
-    else addLayers(v, o, it.t, (it.rg ? 1.3 : 1) / (B.blimp ? T + cross : T), !!it.camo);
+    if (B.boss) for (const k of B.kids) addLayers(v, o, soft(k, S.D.boss ?? 1), 1 / TUNE.burst, !!it.camo, waveHpMul);
+    else addLayers(v, o, it.t, (it.rg ? 1.3 : 1) / (B.blimp ? T + cross : T) * anomLayerMul, !!it.camo, waveHpMul * (it.fort ? 1.8 : 1));
   }
   for (let q2 = 0; q2 < NP; q2++) {
     const o = q2 * NC;
@@ -252,7 +288,7 @@ let want = Infinity, waitKey = '', waitCash = 0, waitN = 0;
 let myTraps: { p: number; d: number; tr: Trap }[] = [], trapSpent = 0; // pièges d'urgence posés par l'IA, et ce qu'ils ont coûté pendant la vague
 
 function reset(S: Game) {
-  cur = S; tick = 0; waitKey = ''; myTraps = []; trapSpent = 0; spotCache.clear(); chainCache.clear(); lateCache.clear(); lateN = 0; freeN = -1; soldWave = -1; lastLives = waveLives = S.lives; lastWave = S.wave;
+  cur = S; tick = 0; waitKey = ''; myTraps = []; trapSpent = 0; spotCache.clear(); chainCache.clear(); lateCache.clear(); hubFail.clear(); hubAt.clear(); convClock = -99; lateN = 0; freeN = -1; soldWave = -1; lastLives = waveLives = S.lives; lastWave = S.wave;
   K = S.lives <= 1 ? TUNE.k1 : S.lives < 120 ? TUNE.k2 : TUNE.k3; // une seule vie : marge de sécurité plus grande
   mapInfo(S.m);
 }
@@ -272,8 +308,15 @@ export function botAct(S: Game, dt: number) {
   // Une fuite déclenche un achat urgent ; un piège d'urgence aussi : sans lui, la bulle passait.
   leaking = S.lives < lastLives || trapSpent > 0;
   lastLives = S.lives;
+  // Réactivation automatique des tours sabotées, par priorité de valeur/DPS
+  const sab = S.towers.filter(t => t.sabotaged);
+  if (sab.length) {
+    sab.sort((a, b) => ((diag.per.get(b) ?? 0) * 10 + b.spent) - ((diag.per.get(a) ?? 0) * 10 + a.spent));
+    for (const t of sab) if (S.money >= (t.rebootCost ?? 0)) rebootTower(t);
+  }
   abilities(S);
-  if (S.MD.resources) { wire(S); storage(S); }
+  if (S.MD.resources) { wire(S); storage(S); maintainRes(S); bridgeLane(S); }
+  if (S.annex?.unlocked && !leaking && stepBotAnnex(S)) { tick = 0; return; }
   const key = S.wave + ':' + S.running + ':' + leaking + ':' + S.lives + ':' + S.towers.length;
   if (key === waitKey && S.money - reserve(S) < waitCash && --waitN > 0) return;
   want = Infinity;
@@ -337,13 +380,25 @@ export function botPerk(S: Game) {
 
 function abilities(S: Game) {
   const alive = S.enemies.filter(e => e.alive), blimp = alive.some(e => BT[e.t].blimp);
-  // Une vague bien remplie suffit : une compétence qui attend trop longtemps est perdue.
+  const boss = alive.some(e => BT[e.t].boss > 0);
+  const bigBlimp = alive.some(e => BT[e.t].blimp >= 2 || (BT[e.t].blimp > 0 && e.d > S.m.P[e.p].len * .45));
+  // Une vague bien remplie suffit : une compétence gratuite attend peu, une payante sert contre une vraie menace.
   const busy = blimp || alive.length >= 12 || alive.some(e => e.d > S.m.P[e.p].len * .45);
   for (const g of abilityGroups()) {
-    if (!g.ready) continue;
-    if (g.k === 'marche') { if (g.towers.some(t => (t.bank ?? 0) > t.cap * .4)) useAbilityGroup(g.k); continue; }
-    if (g.k === 'orbitale' || g.k === 'remorquage') { if (blimp) useAbilityGroup(g.k); continue; } // n'agissent que sur les dirigeables
-    if (g.k === 'bourse' || g.k === 'ravitaillement' || busy) useAbilityGroup(g.k);
+    if (!g.ready || !g.affordable) continue;
+    if (g.k === 'bourse') { if (g.cost < 1500) useAbilityGroup(g.k); continue; }
+    if (g.k === 'ravitaillement') { if (g.cost < 400 + 20 * S.wave) useAbilityGroup(g.k); continue; }
+    if (g.k === 'marche') { if (g.towers.some(t => (t.bank ?? 0) > Math.max(t.cap * .35, g.cost * 1.5))) useAbilityGroup(g.k); continue; }
+    if (g.k === 'orbitale' || g.k === 'remorquage') {
+      if (blimp && (leaking || boss || bigBlimp || g.cost === 0 || S.money >= g.cost * 2.5)) useAbilityGroup(g.k);
+      continue;
+    }
+    if (g.k === 'solaire') {
+      const hot = g.towers.some(t => (t.overheat ?? 0) > t.heatMax * .55 || (t.coolT ?? 0) > 0);
+      if ((hot || blimp) && (leaking || S.money >= g.cost * 1.5)) useAbilityGroup(g.k);
+      continue;
+    }
+    if (g.cost === 0 ? busy : (leaking || boss || bigBlimp || (busy && S.money >= g.cost * 3.5))) useAbilityGroup(g.k);
   }
   for (const t of S.towers) if (t.mode === 'bank' && (t.bank ?? 0) >= t.cap * .95) withdraw(t);
 }
@@ -362,7 +417,12 @@ function spend(S: Game): boolean {
   const need = zero(), soon = zero(), have = zero(), from = S.running ? S.wave : S.wave + 1;
   for (let n = from; n <= S.wave + 10; n++) {
     const w = waveNeed(S, n);
-    for (let i = 0; i < w.length; i++) { if (n <= S.wave + 3) need[i] = Math.max(need[i], w[i] * K); soon[i] = Math.max(soon[i], w[i] * K); }
+    const bossAnticip = isBossWave(n) && n <= S.wave + 5 ? (n <= S.wave + 4 ? .85 : .65) : 0;
+    for (let i = 0; i < w.length; i++) {
+      if (n <= S.wave + 3) need[i] = Math.max(need[i], w[i] * K);
+      else if (bossAnticip && i % NC === 2) need[i] = Math.max(need[i], w[i] * K * bossAnticip);
+      soon[i] = Math.max(soon[i], w[i] * K);
+    }
   }
   const covs = new Map<Tower, number[]>(), now = new Map<Tower, Vec>(); // now : contribution actuelle de chaque tour
   for (const t of S.towers) {
@@ -379,6 +439,7 @@ function spend(S: Game): boolean {
   // Urgence = la vague en cours et la prochaine seulement : un manque 2 ou 3 vagues plus loin (un boss) se prépare
   // en épargnant pour la meilleure action, au lieu de disperser l'argent dans tout ce qui est abordable.
   const short = leaking || [from, S.wave + 1].some(n => waveNeed(S, n).some((x, i) => x * K * TUNE.safe - have[i] > x * K * .05 + .5));
+  const nowShort = leaking || waveNeed(S, from).some((x, i) => x * K * TUNE.safe - have[i] > x * K * .05 + .5);
   // Prochaine vague bien au-delà de l'armée actuelle (un boss) : l'économie doit avoir rapporté avant.
   let threat = S.wave + 11;
   for (let n = from; n <= S.wave + 10 && threat > S.wave + 10; n++) {
@@ -406,47 +467,60 @@ function spend(S: Game): boolean {
   }, 0);
 
   const acts: Action[] = [], eco: (Action & { roi: number })[] = [], blocked: { kinds: HubKind[]; score: number }[] = [];
-  if (S.MD.resources) { // tours à nourrir : un manque de stock passe avant tout achat de défense
-    const kd = starved(S), r = kd && buildHub(S, kd);
-    if (r === true) return true;
-    if (r) { want = Math.min(want, r); return false; }
+  if (S.MD.resources) { // tours à nourrir : un manque de stock ou d'électricité passe avant tout achat de défense
+    const kd = starved(S);
+    if (kd) {
+      if (upgradeResNode(S, kd)) return true;
+      const r = buildHub(S, kd);
+      if (r === true) return true;
+      if (r) { want = Math.min(want, r); return false; }
+    }
   }
+  const combatCount = S.towers.filter(t => !isResBuilding(t.type) && !isEco(t) && t.mode !== 'support').length;
+  const hasCombat = combatCount > 0;
   // Améliorations : chaque achat est noté sur la meilleure suite d'améliorations qu'il commence
   // (un harpon seul est faible, avec ses harpons multiples il devient le meilleur anti-boss).
-  for (const t of S.towers) for (const p of [0, 1]) {
-    if (upState(t, p)) continue;
-    const wait = !canPayRes(S, upgradeResCost(S, t, p)); // le stock du QG paie aussi les améliorations : on attend qu'il se remplisse
-    const u = TOWERS[t.type].paths[p][t.up[p]], cost = priceOf(u[1]), name = t.type + ' ' + p + '>' + (t.up[p] + 1);
-    if (isEco(t)) {
-      const c2 = { ...t, up: [...t.up] as [number, number] }; u[3](c2); c2.up[p]++;
-      eco.push({ cost, score: 0, roi: ecoRoi(c2, t, cost, Hz), run: () => buyUpgrade(t, p), name }); continue;
-    }
-    let best = 0;
-    for (const [c2, total] of chains(S, t, p)) {
-      let g: Vec;
-      if (t.mode === 'support') g = radarGain(S, t, c2, covs);
-      else {
-        const a = now.get(t)!, b = contrib(c2, t.bf, covT(t, reach(c2, t.bf)));
-        g = b.map((x, i) => x - a[i]);
+  for (const t of S.towers) {
+    if (isResBuilding(t.type)) continue;
+    for (const p of [0, 1]) {
+      if (upState(t, p)) continue;
+      const wait = !canPayRes(S, upgradeResCost(S, t, p)); // le stock du QG paie aussi les améliorations : on attend qu'il se remplisse
+      const u = TOWERS[t.type].paths[p][t.up[p]], cost = priceOf(u[1]), name = t.type + ' ' + p + '>' + (t.up[p] + 1);
+      if (isEco(t)) {
+        const c2 = { ...t, up: [...t.up] as [number, number] }; u[3](c2); c2.up[p]++;
+        eco.push({ cost, score: 0, roi: ecoRoi(c2, t, cost, Hz), run: () => buyUpgrade(t, p), name }); continue;
       }
-      best = Math.max(best, value(g) / total);
+      let best = 0;
+      for (const [c2, total] of chains(S, t, p)) {
+        let g: Vec;
+        if (t.mode === 'support') g = radarGain(S, t, c2, covs);
+        else {
+          const a = now.get(t)!, b = contrib(c2, t.bf, covT(t, reach(c2, t.bf)));
+          g = b.map((x, i) => x - a[i]);
+        }
+        best = Math.max(best, value(g) / total);
+      }
+      if (best > 0) acts.push({ cost, score: best, run: () => buyUpgrade(t, p), name, t, wait });
     }
-    acts.push({ cost, score: best, run: () => buyUpgrade(t, p), name, t, wait });
   }
+  const ecoCap = S.wave < 25 ? (NP > 1 || S.D.boss >= .8 ? 1 : 2) : 8;
   // Nouvelles tours : on essaie les meilleurs emplacements, la tour notée sur sa meilleure suite d'améliorations.
   for (const k of TOWER_KEYS) {
     if (!towerOk(k) || TOWERS[k].cat === 'logistique' || (S.MD.resources && k === 'avion')) continue; // avion : piste + 2 ressources, non géré
     const cost = priceOf(TOWERS[k].cost), gt = ghosts[k] ??= ghostTower(k, 0, 0);
     if (isEco(gt)) {
-      // 8 bâtiments d'économie au plus, et seulement hors de portée du chemin : la place sert à la défense.
-      const sp = S.towers.filter(isEco).length < 8 ? farSpot(S, true, k) : null;
+      // Économie bridée avant la vague 25 pour garantir les fonds anti-boss, et hors de portée du chemin.
+      const sp = hasCombat && S.towers.filter(isEco).length < ecoCap ? farSpot(S, true, k) : null;
       if (sp) eco.push({ cost, score: 0, roi: ecoRoi(gt, null, cost, Hz), run: () => placeTower(k, sp.x, sp.y), name: '+' + k });
       continue;
     }
     // Un emplacement coûte aussi de la place : plus on est riche, plus on préfère améliorer que poser.
-    // Sans la filière de ressources qu'elle réclame, la tour est « bloquée » : notée avec le prix de la filière.
-    const miss = S.MD.resources ? needKinds(k).filter(kd => !prods(S, kd).length) : [];
-    const spotCost = cost + cash * TUNE.spot + miss.reduce((a, kd) => a + hubCost(kd), 0);
+    // Sans la filière de ressources qu'elle réclame, la tour est « bloquée » : en ouverture, on tolère le stock initial (55 %).
+    const rawMiss = S.MD.resources ? needKinds(k).filter(kd => !prods(S, kd).length) : [];
+    const allowStartup = !hasCombat && rawMiss.every(kd => kd !== 'energy' && cash >= cost && cash < cost + hubCost(kd));
+    const miss = allowStartup ? [] : rawMiss;
+    const spotPenalty = S.MD.resources && combatCount >= 10 ? 1.35 : 1;
+    const spotCost = (cost + cash * TUNE.spot + miss.reduce((a, kd) => a + hubCost(kd) * .35, 0)) * spotPenalty;
     let best = 0, at: Spot | null = null;
     for (const s of candidates(S, k, gt)) {
       const t0 = { ...gt, x: s.x, y: s.y };
@@ -460,11 +534,12 @@ function spend(S: Game): boolean {
       if (sc > best) { best = sc; at = s; }
     }
     if (at && miss.length) blocked.push({ kinds: miss, score: best });
-    else if (at) { const s = at; acts.push({ cost, score: best, run: () => placeTower(k, s.x, s.y), name: '+' + k }); }
+    else if (at && best > 0) { const s = at; acts.push({ cost, score: best, run: () => placeTower(k, s.x, s.y), name: '+' + k }); }
   }
+  const bossSoonMissing = threat - S.wave <= 5 && Array.from({ length: NP }, (_, q) => have[q * NC + 2] < soon[q * NC + 2] * .75).some(Boolean);
   // Défense assurée pour les 3 prochaines vagues : on investit si ça rapporte avant la prochaine menace.
   eco.sort((a, b) => b.roi - a.roi);
-  if (!short && eco[0]?.roi >= TUNE.roi) {
+  if (!short && !bossSoonMissing && eco[0]?.roi >= TUNE.roi) {
     diag.top = eco.slice(0, 4).map(a => `${a.name} ${a.cost}$ roi ${a.roi.toFixed(2)}`);
     if (eco[0].cost > cash) { want = eco[0].cost; return false; } // on épargne pour elle
     eco[0].run();
@@ -472,7 +547,7 @@ function spend(S: Game): boolean {
   }
   acts.sort((a, b) => b.score - a.score);
   const bk = blocked.sort((a, b) => b.score - a.score).find(b => hubFail.get(b.kinds[0]) !== S.towers.length);
-  if (bk && bk.score > (acts[0]?.score ?? 0) * 1.1) { // la meilleure tour attend sa filière : on la construit d'abord
+  if (bk && bk.score > (acts[0]?.score ?? 0) * 1.1 && (!nowShort || !acts.some(a => a.cost <= cash && !a.wait))) { // la meilleure tour attend sa filière : on la construit d'abord
     const r = buildHub(S, bk.kinds[0]);
     if (r === true) return true;
     if (r) { want = Math.min(want, r); return false; }
@@ -488,7 +563,8 @@ function spend(S: Game): boolean {
   const panic = leaking || S.enemies.some(e => e.alive && BT[e.t].blimp && e.d > MI!.len[e.p] * .6);
   // Épargner pendant que la défense manque coûte des vies : plus il en reste peu, moins on attend (TUNE.low, TUNE.high).
   const health = Math.min(1, Math.max(0, (S.lives / S.D.lives - TUNE.low) / Math.max(.01, TUNE.high - TUNE.low)));
-  const min = panic ? 0 : short ? TUNE.rush * health : TUNE.save;
+  if (S.MD.resources && top.wait && !panic && !nowShort && combatCount >= 3 && S.towers.some(isStore)) return false;
+  const min = panic ? 0 : nowShort ? TUNE.rush * health : TUNE.save;
   const pick = acts.find(a => a.cost <= cash && !a.wait && a.score >= top.score * min);
   if (!pick) {
     for (const a of acts) if (a.score >= top.score * min && a.cost < want) want = a.cost;
@@ -561,14 +637,17 @@ function ecoRoi(after: Tower, before: Tower | null, cost: number, Hz: number) {
   return (ret(after) - ret(before) - cost) / cost;
 }
 
-// Gain d'une amélioration (ou création) de radar : buffs donnés aux tours à sa portée.
+// Gain d'une amélioration (ou création) de radar : buffs donnés aux tours à sa portée + pare-feu Anti-IEM (vague 60+).
 function radarGain(S: Game, before: Tower | null, after: Tower, covs: Map<Tower, number[]>): Vec {
   const g = zero(), others = S.towers.filter(r => r !== before);
+  const empW = S.wave >= 60 && after.decamo ? (S.wave >= 80 ? .35 : .22) : 0;
   for (const t of S.towers) {
-    if (t === before || t.mode === 'support' || isEco(t) || Math.hypot(t.x - after.x, t.y - after.y) > after.range) continue;
+    if (t === before || t.mode === 'support' || isEco(t) || isResBuilding(t.type) || Math.hypot(t.x - after.x, t.y - after.y) > after.range) continue;
     const bfA = buffsAt(others, t.x, t.y), bfB = buffsAt([...others, after], t.x, t.y);
     const a = contrib(t, bfA, covs.get(t)!), b = contrib(t, bfB, covT(t, reach(t, bfB)));
-    b.forEach((x, i) => { g[i] += x - a[i]; });
+    const alreadyShielded = empW > 0 && others.some(r => r.mode === 'support' && r.decamo && Math.hypot(t.x - r.x, t.y - r.y) <= r.range);
+    const empBonus = empW > 0 && !alreadyShielded ? empW : 0;
+    b.forEach((x, i) => { g[i] += x - a[i] + x * empBonus; });
   }
   return g;
 }
@@ -624,27 +703,39 @@ function farSpot(S: Game, offPath = false, k?: string) {
   return best && (!offPath || bc === 0) && canPlace(best.x, best.y, k) ? best : null;
 }
 
-// ---------- Mode Ressources : filières (extracteur -> usine) et câbles ----------
-// Une « filière » fournit un type de ressource : extracteur sur gisement, usine (ou centrale) à moins d'un câble de lui.
-// Les tours gourmandes se posent à portée de câble d'une usine et sont reliées à toutes celles de leur ressource.
+// ---------- Mode Ressources : filières (extracteur -> usine / solaire / convoyeur) et câbles ----------
+// Une « filière » fournit un type de ressource : extracteur sur gisement, usine (ou centrale / panneau solaire) à portée.
+// Les tours gourmandes se posent à portée de câble d'une usine, d'un convoyeur ou du QG et sont reliées au réseau.
 const HUB = { ammo: ['res_iron', 'res_ammo'], fuel: ['res_pump', 'res_fuel'], chem: ['res_pump', 'res_chem'], energy: ['res_uranium', 'res_nuclear'] } as const;
 type HubKind = keyof typeof HUB;
 const needKinds = (k: string) => Object.keys(TOWER_RES_REQ[k]?.need ?? {}) as HubKind[];
-const prods = (S: Game, kd: HubKind) => S.towers.filter(t => t.type === HUB[kd][1]);
-const hubCost = (kd: HubKind) => priceOf(TOWERS[HUB[kd][0]].cost) + priceOf(TOWERS[HUB[kd][1]].cost);
+const prods = (S: Game, kd: HubKind) => S.towers.filter(t =>
+  kd === 'energy'
+    ? t.type === 'res_nuclear' || t.type === 'res_solar' || (t.type === 'res_synth' && (t.synthRecipe ?? 0) === 1)
+    : t.type === HUB[kd][1],
+);
+const hubCost = (kd: HubKind) => kd === 'energy'
+  ? priceOf(TOWERS.res_solar.cost)
+  : priceOf(TOWERS[HUB[kd][0]].cost) + priceOf(TOWERS[HUB[kd][1]].cost);
 const linked = (S: Game, a: Tower, b: Tower) => S.res!.links.some(l => (l.a === a.id && l.b === b.id) || (l.a === b.id && l.b === a.id));
-const linkOk = (p: Tower, x: number, y: number) => Math.hypot(p.x - x, p.y - y) <= LINK_MAX_DIST * (p.resRangeMul ?? 1) - 15;
-// Un emplacement est à portée si, pour chaque ressource déjà produite, une usine peut s'y relier.
-const inReach = (S: Game, k: string, x: number, y: number) => !S.MD.resources || needKinds(k).every(kd => { const ps = prods(S, kd); return !ps.length || ps.some(p => linkOk(p, x, y)); });
+const linkOk = (p: Tower, x: number, y: number) => Math.hypot(p.x - x, p.y - y) <= LINK_MAX_DIST * Math.max(1, p.resRangeMul ?? 1) - 15;
+// Un emplacement est à portée si, pour chaque ressource déjà produite, une usine ou un convoyeur/QG relié peut l'alimenter.
+function supplyNodes(S: Game, kd: HubKind): Tower[] {
+  const base = prods(S, kd);
+  if (kd === 'energy' || !base.length) return base;
+  return S.towers.filter(t => base.includes(t) || t.type === 'res_conveyor' || RES_BUILDING[t.type]?.storage !== undefined);
+}
+const inReach = (S: Game, k: string, x: number, y: number) => !S.MD.resources || needKinds(k).every(kd => { const ps = supplyNodes(S, kd); return !ps.length || ps.some(p => linkOk(p, x, y)); });
 const hubFail = new Map<HubKind, number>(), hubAt = new Map<HubKind, number>(); // filière impossible (nb de tours), dernière construction (horloge)
 
 // Producteurs dont le surplus part au QG (réserve qui paie les améliorations) ; le QG d'abord, des dépôts ensuite pour les éloignés.
 const STORED = ['res_ammo', 'res_fuel', 'res_chem', 'res_uranium'];
 const isStore = (t: Tower) => RES_BUILDING[t.type]?.storage !== undefined;
 function storage(S: Game) {
+  if (leaking || S.wave < 2 || !S.towers.some(t => !isResBuilding(t.type) && !isEco(t))) return;
   const ps = S.towers.filter(t => STORED.includes(t.type)), sts = S.towers.filter(isStore);
   const p = ps.find(q => !sts.some(s => linkOk(s, q.x, q.y)));
-  if (!p || leaking) return;
+  if (!p) return;
   const k = sts.length ? 'res_depot' : 'res_hq', cost = priceOf(TOWERS[k].cost);
   if (S.money - reserve(S) < cost + 100) return;
   let best: Spot | null = null, bd = Infinity;
@@ -655,26 +746,116 @@ function storage(S: Game) {
   }
   if (best) placeTower(k, best.x, best.y);
 }
-// Câbles : chaque tour gourmande est reliée à toutes les usines à portée de sa ressource.
+// Câbles : relie producteurs -> QG/dépôts -> convoyeurs -> tours, et électricité -> usines (+35 % prod).
 function wire(S: Game) {
+  const convs = S.towers.filter(t => t.type === 'res_conveyor');
+  const factories = S.towers.filter(t => t.type === 'res_fuel' || t.type === 'res_chem' || t.type === 'res_ammo' || t.type === 'res_synth');
+  const elecSrcs = S.towers.filter(t => t.type === 'res_nuclear' || t.type === 'res_solar');
   for (const p of S.towers) if (STORED.includes(p.type)) for (const s of S.towers) if (isStore(s) && linkOk(s, p.x, p.y) && !linked(S, p, s)) toggleLink(S, p, s);
-  for (const t of S.towers) for (const kd of needKinds(t.type)) for (const p of prods(S, kd))
-    if (linkOk(p, t.x, t.y) && !linked(S, p, t)) toggleLink(S, p, t);
+  for (const e of elecSrcs) for (const f of factories) if (linkOk(e, f.x, f.y) && !linked(S, e, f)) toggleLink(S, e, f);
+  for (const c of convs) {
+    for (const p of S.towers) if ((STORED.includes(p.type) || isStore(p)) && linkOk(c, p.x, p.y) && !linked(S, p, c)) toggleLink(S, p, c);
+  }
+  for (const t of S.towers) {
+    for (const kd of needKinds(t.type)) {
+      for (const p of prods(S, kd)) if (linkOk(p, t.x, t.y) && !linked(S, p, t)) toggleLink(S, p, t);
+      if (kd !== 'energy' && prods(S, kd).length) {
+        for (const c of convs) if (linkOk(c, t.x, t.y) && !linked(S, c, t)) toggleLink(S, c, t);
+        for (const s of S.towers) if (isStore(s) && linkOk(s, t.x, t.y) && !linked(S, s, t)) toggleLink(S, s, t);
+      }
+    }
+  }
 }
-// Ressource dont les tours sont à sec (stock moyen sous 30 %) alors qu'on peut encore ajouter une usine.
+// Ressource dont les tours sont à sec (stock moyen sous 30 %) ou réseau électrique sous-dimensionné.
 function starved(S: Game): HubKind | null {
+  if (S.res && S.res.mwUse > 0 && S.res.eff < (leaking ? 0.7 : 0.92) && S.clock - (hubAt.get('energy') ?? -99) >= 18) return 'energy';
   for (const kd of Object.keys(HUB) as HubKind[]) {
     const cs = S.towers.filter(t => TOWER_RES_REQ[t.type]?.need[kd]);
-    if (!cs.length || prods(S, kd).length >= 4 || S.clock - (hubAt.get(kd) ?? -99) < 25) continue; // 25 s : le temps que la nouvelle usine produise
+    if (!cs.length || prods(S, kd).length >= 5 || S.clock - (hubAt.get(kd) ?? -99) < 25) continue; // 25 s : le temps que la nouvelle usine produise
     const fill = cs.reduce((a, t) => a + (t.resBuf?.[kd] ?? 0) / TOWER_RES_REQ[t.type].need[kd]!.max, 0) / cs.length;
-    if (fill < .3) return kd;
+    if (fill < (leaking ? .15 : .3)) return kd;
   }
   return null;
 }
-// Construit une usine de la filière (avec son extracteur si aucun n'a de câble libre). Renvoie true si fait,
+// Améliore un extracteur ou une usine existante en voie 0 (+40 % prod) quand c'est moins cher qu'un nouveau hub.
+function upgradeResNode(S: Game, kd: HubKind): boolean {
+  const [ex, fa] = HUB[kd];
+  const maxC = hubCost(kd);
+  const candidatesUp = S.towers
+    .filter(t => (kd === 'energy' ? (t.type === 'res_nuclear' || t.type === 'res_solar' || t.type === ex) : (t.type === fa || t.type === ex)) && !upState(t, 0))
+    .map(t => ({ t, cost: priceOf(TOWERS[t.type].paths[0][t.up[0]][1]) }))
+    .filter(x => x.cost < maxC && S.money - reserve(S) >= x.cost)
+    .sort((a, b) => a.cost - b.cost);
+  if (!candidatesUp.length) return false;
+  buyUpgrade(candidatesUp[0].t, 0);
+  hubAt.set(kd, S.clock);
+  return true;
+}
+// Active/coupe la Surcharge électrique selon la marge du réseau et la batterie.
+function maintainRes(S: Game) {
+  const R = S.res;
+  if (!R) return;
+  const elecCombat = S.towers.filter(t => !isResBuilding(t.type) && !!TOWER_RES_REQ[t.type]?.need.energy).length;
+  if (!R.overclock && S.running && elecCombat >= 2 && R.mwProd >= Math.max(15, R.mwUse * 1.55) && R.bat > 25) {
+    toggleOverclock();
+  } else if (R.overclock && (!S.running || R.eff < 0.95 || R.bat < 10)) {
+    toggleOverclock();
+  }
+}
+// Sur cartes multi-chemins, pose un Convoyeur Relais vers les voies non couvertes par la production de munitions.
+let convClock = -99;
+function bridgeLane(S: Game) {
+  if (NP <= 1 || leaking || S.wave < 5 || S.clock - convClock < 14) return;
+  const convs = S.towers.filter(t => t.type === 'res_conveyor');
+  if (convs.length >= 4) return;
+  const nodes = supplyNodes(S, 'ammo');
+  if (!nodes.length) return;
+  const cost = priceOf(TOWERS.res_conveyor.cost);
+  if (S.money - reserve(S) < cost + 180) return;
+  let uncovQ = -1;
+  for (let q = 0; q < NP; q++) {
+    const hasCov = freeSpots(S).some(s => covAt(s, 140)[q] > 100 && nodes.some(n => linkOk(n, s.x, s.y)));
+    if (!hasCov) { uncovQ = q; break; }
+  }
+  if (uncovQ < 0) return;
+  let best: { src: Tower; s: Spot; sc: number } | null = null;
+  for (const s of freeSpots(S)) {
+    if (!canPlace(s.x, s.y, 'res_conveyor')) continue;
+    const src = nodes.find(n => Math.hypot(n.x - s.x, n.y - s.y) <= LINK_MAX_DIST - 20);
+    if (!src) continue;
+    const laneCov = covAt(s, 150)[uncovQ];
+    const distGain = freeSpots(S).filter(q => covAt(q, 140)[uncovQ] > 80 && Math.hypot(q.x - s.x, q.y - s.y) < LINK_MAX_DIST - 25).length;
+    const sc = laneCov + distGain * 40;
+    if (distGain > 0 && (!best || sc > best.sc)) best = { src, s, sc };
+  }
+  if (!best) return;
+  const cv = placeTower('res_conveyor', best.s.x, best.s.y);
+  if (cv) { toggleLink(S, best.src, cv); convClock = S.clock; }
+}
+// Construit une usine de la filière (avec son extracteur si aucun n'a de câble libre, ou res_solar pour l'énergie). Renvoie true si fait,
 // le prix à réunir si l'argent manque, false si impossible.
 function buildHub(S: Game, kd: HubKind): boolean | number {
   const [ex, fa] = HUB[kd], dep = RES_BUILDING[ex].deposit, R = S.res!;
+  // Énergie : Panneau Solaire en priorité (pas de gisement requis) si petit besoin ou gisement absent.
+  if (kd === 'energy') {
+    const wantSolar = prods(S, 'energy').length < 2 || R.mwUse <= 40;
+    if (wantSolar) {
+      const sCost = priceOf(TOWERS.res_solar.cost);
+      const targets = S.towers.filter(t => !isResBuilding(t.type) || t.type === 'res_ammo' || t.type === 'res_fuel' || t.type === 'res_chem');
+      let bestS: Spot | null = null, bs = -1;
+      for (const s of freeSpots(S)) {
+        if (!canPlace(s.x, s.y, 'res_solar') || !terrainOk(S.m, s.x, s.y, 'res_solar')) continue;
+        const near = targets.filter(t => Math.hypot(t.x - s.x, t.y - s.y) <= LINK_MAX_DIST - 20).length;
+        const sc = near * 100 - covAt(s, 120).reduce((a, x) => a + x, 0) * .05;
+        if (sc > bs) { bs = sc; bestS = s; }
+      }
+      if (bestS) {
+        if (S.money - reserve(S) < sCost) return sCost;
+        const sol = placeTower('res_solar', bestS.x, bestS.y);
+        if (sol) { hubAt.set('energy', S.clock); return true; }
+      }
+    }
+  }
   const free = S.towers.find(t => t.type === ex && R.links.filter(l => l.a === t.id).length < 2); // un extracteur nourrit 2 usines
   const ends: { x: number; y: number }[] = [];
   if (free) ends.push(free);
@@ -697,4 +878,49 @@ function buildHub(S: Game, kd: HubKind): boolean | number {
   if (!a || !b) return false;
   toggleLink(S, a, b); hubAt.set(kd, S.clock);
   return true;
+}
+
+// ---------- Zone 2 Annexe Industrielle (Vague 100+) : construction automatique de la chaîne Factorio ----------
+type AnnexPlanStep = [Exclude<AnnexBuildingType, 'ax_hub'>, number, number, number, AnnexRecipe?];
+const ANNEX_PLAN: AnnexPlanStep[] = [
+  // 1. Réacteur Uranium #1 (+95 MW)
+  ['ax_miner', 15, 3, 1], ['ax_smelter', 15, 4, 1], ['ax_reactor', 15, 5, 1],
+  // 2. Chaîne Munitions Titan (Fer 3,3 + Pétrole 3,9 -> Portail 15,9)
+  ['ax_miner', 3, 4, 1], ['ax_smelter', 3, 5, 1], ['ax_belt', 3, 6, 1],
+  ['ax_miner', 3, 9, 3], ['ax_smelter', 3, 8, 3],
+  ['ax_assembler', 3, 7, 0, 'war_ammo'],
+  ...Array.from({ length: 11 }, (_, i): AnnexPlanStep => ['ax_belt', 4 + i, 7, 0]),
+  ['ax_belt', 15, 7, 1], ['ax_belt', 15, 8, 1],
+  // 3. Chaîne Cellules Plasma (Uranium 16,3 + Silicium 26,3 -> Portail 16,10)
+  ['ax_miner', 16, 3, 1], ['ax_smelter', 16, 4, 0],
+  ...Array.from({ length: 8 }, (_, i): AnnexPlanStep => ['ax_belt', 17 + i, 4, 0]),
+  ['ax_miner', 26, 3, 2], ['ax_smelter', 25, 3, 1],
+  ['ax_assembler', 25, 4, 1, 'war_plasma'],
+  ...Array.from({ length: 5 }, (_, i): AnnexPlanStep => ['ax_belt', 25, 5 + i, 1]),
+  ['ax_belt', 25, 10, 2],
+  ...Array.from({ length: 8 }, (_, i): AnnexPlanStep => ['ax_belt', 24 - i, 10, 2]),
+  // 4. Réacteur Uranium #2 (+95 MW)
+  ['ax_miner', 16, 16, 0], ['ax_smelter', 17, 16, 0], ['ax_reactor', 18, 16, 0],
+  // 5. Chaîne Condensateurs Pare-Feu IEM (Silicium 5,15 + Fer 26,15 -> Portail 15,10)
+  ['ax_miner', 5, 15, 0], ['ax_smelter', 6, 15, 0],
+  ...Array.from({ length: 8 }, (_, i): AnnexPlanStep => ['ax_belt', 7 + i, 15, 0]),
+  ['ax_miner', 26, 15, 2], ['ax_smelter', 25, 15, 2],
+  ...Array.from({ length: 9 }, (_, i): AnnexPlanStep => ['ax_belt', 24 - i, 15, 2]),
+  ['ax_assembler', 15, 15, 3, 'war_shield'],
+  ['ax_belt', 15, 14, 3], ['ax_belt', 15, 13, 3], ['ax_belt', 15, 12, 3], ['ax_belt', 15, 11, 3],
+];
+
+function stepBotAnnex(S: Game): boolean {
+  const A = S.annex;
+  if (!A || !A.unlocked) return false;
+  for (const [type, gx, gy, dir, recipe] of ANNEX_PLAN) {
+    if (annexAt(A, gx, gy) || !canPlaceAnnex(A, type, gx, gy)) continue;
+    const cost = ANNEX_DEFS[type].cost;
+    if (S.money - reserve(S) < cost + 600) return false;
+    const b = placeAnnexBuilding(S, type, gx, gy, dir, cost);
+    if (!b) continue;
+    if (recipe) b.recipe = recipe;
+    return true;
+  }
+  return false;
 }
