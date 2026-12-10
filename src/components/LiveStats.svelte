@@ -12,7 +12,7 @@
     <div><dt>Argent / s</dt><dd>{f(L.cps)} $</dd></div>
     <div><dt>Bulles en jeu</dt><dd>{L.en}</dd></div>
     <div><dt>Dégâts totaux</dt><dd>{Math.round(L.dealt).toLocaleString('fr')}</dd></div>
-    <div><dt>Images / s</dt><dd class:warn={L.fps > 0 && L.fps < 45}>{L.fps || '—'}</dd></div>
+    <div><dt>Images / s</dt><dd class:warn={L.fps > 0 && L.fps < 45}>{L.fps || '-'}</dd></div>
   </dl>
   {#if L.top.length}
     <p class="tt">Meilleures tours</p>
