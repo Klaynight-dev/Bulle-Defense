@@ -1,6 +1,6 @@
-// Mode Ressources : gisements, extracteurs, usines, câbles/conduits, réseau électrique et ravitaillement des tours.
+// Mode Ressources : gisements, extracteurs, usines, convoyeurs, câbles/conduits, réseau électrique et métas industrielles.
 import { H, TAU, W, pathDist, terrainOk } from './data';
-import type { Deposit, DepositKind, Game, MapDef, ResKind, ResLink, ResState, Tower } from './types';
+import type { Deposit, DepositKind, Game, MapDef, ResKind, ResState, Tower } from './types';
 
 export const LINK_MAX_DIST = 230;
 export const DEPOSIT_PLACE_DIST = 50;
@@ -15,6 +15,12 @@ export const RES_META: Record<ResKind, { label: string; short: string; color: st
   chem:    { label: 'Chimie/Cryo', short: '🧪', color: '#a78bfa' },
 };
 
+export const SYNTH_RECIPES = [
+  { name: 'Pétrochimie', desc: 'Pétrole -> Carburant + Chimie' },
+  { name: 'Thermique (MW)', desc: 'Pétrole -> 30 MW électricité' },
+  { name: 'Fonderie Export', desc: 'Fer + Pétrole -> Munitions + 12 $/s' },
+] as const;
+
 export interface TowerResSpec {
   runway?: boolean;
   mw?: number;
@@ -27,8 +33,11 @@ export const TOWER_RES_REQ: Record<string, TowerResSpec> = {
   tesla:  { mw: 14, need: { energy: { max: 100, use: 2.2 } } },
   radar:  { mw: 8,  need: { energy: { max: 100, use: 1.5 } } },
   ruche:  { mw: 10, need: { energy: { max: 100, use: 1.8 } } },
+  vent:   { mw: 6,  need: { energy: { max: 80, use: 1.0 } } },
   // Aéronautique (piste + carburant + munitions)
   avion:  { runway: true, need: { fuel: { max: 100, use: 1.1 }, ammo: { max: 100, use: 1.1 } } },
+  // Naval (munitions + carburant)
+  navire: { need: { ammo: { max: 70, use: 1.4 }, fuel: { max: 60, use: 0.5 } } },
   // Balistique & Acier (munitions/bombes)
   mitra:    { need: { ammo: { max: 80, use: 1 } } },
   arbalete: { need: { ammo: { max: 60, use: 1 } } },
@@ -57,39 +66,47 @@ export interface ResBuildingSpec {
   mwOut?: number;
   aura?: number;
   batCap?: number;
-  storage?: number; // capacité de chaque ressource ajoutée à la réserve commune
+  storage?: number;
 }
 
 export const RES_BUILDING: Record<string, ResBuildingSpec> = {
-  res_uranium: { deposit: 'uranium', outKind: 'uranium', outRate: 4.5, maxBuf: 45 },
-  res_nuclear: { inKind: 'uranium', inRate: 1.8, outKind: 'energy', mwOut: 45, maxBuf: 40, aura: 115 },
-  res_pump:    { deposit: 'oil', outKind: 'crude', outRate: 5.5, maxBuf: 55 },
-  res_fuel:    { inKind: 'crude', inRate: 2.4, outKind: 'fuel', outRate: 6.5, maxBuf: 65, aura: 135 },
-  res_chem:    { inKind: 'crude', inRate: 2.4, outKind: 'chem', outRate: 6.5, maxBuf: 65, aura: 155 },
-  res_iron:    { deposit: 'iron', outKind: 'iron', outRate: 6.5, maxBuf: 55 },
-  res_ammo:    { inKind: 'iron', inRate: 2.4, outKind: 'ammo', outRate: 8.5, maxBuf: 85, aura: 165 },
-  res_runway:  { aura: 190 },
-  res_pylon:   { aura: 110 },
-  res_battery: { batCap: 300 },
-  res_hq:      { storage: 200 },
-  res_depot:   { storage: 300 },
+  res_uranium:  { deposit: 'uranium', outKind: 'uranium', outRate: 4.5, maxBuf: 45 },
+  res_nuclear:  { inKind: 'uranium', inRate: 1.8, outKind: 'energy', mwOut: 45, maxBuf: 40, aura: 115 },
+  res_pump:     { deposit: 'oil', outKind: 'crude', outRate: 5.5, maxBuf: 55 },
+  res_fuel:     { inKind: 'crude', inRate: 2.4, outKind: 'fuel', outRate: 6.5, maxBuf: 65, aura: 135 },
+  res_chem:     { inKind: 'crude', inRate: 2.4, outKind: 'chem', outRate: 6.5, maxBuf: 65, aura: 155 },
+  res_iron:     { deposit: 'iron', outKind: 'iron', outRate: 6.5, maxBuf: 55 },
+  res_ammo:     { inKind: 'iron', inRate: 2.4, outKind: 'ammo', outRate: 8.5, maxBuf: 85, aura: 165 },
+  res_runway:   { aura: 190, maxBuf: 80 },
+  res_pylon:    { aura: 110 },
+  res_battery:  { batCap: 300 },
+  res_hq:       { storage: 200 },
+  res_depot:    { storage: 300 },
+  res_conveyor: { aura: 95, maxBuf: 60 },
+  res_solar:    { outKind: 'energy', mwOut: 22, aura: 115 },
+  res_synth:    { inKind: 'crude', maxBuf: 70, aura: 155 },
 };
 
-// Ressources stockables (l'énergie ne l'est pas : la batterie s'en charge).
-const STOCKABLE = (k: ResKind | undefined) => !!k && k !== 'energy';
+const ALL_STOCKABLE: ResKind[] = ['uranium', 'crude', 'fuel', 'iron', 'ammo', 'chem'];
+const STOCKABLE = (k: ResKind | undefined): k is ResKind => !!k && k !== 'energy';
 export const storageCap = (S: Game) => S.towers.reduce((a, t) => a + (RES_BUILDING[t.type]?.storage ?? 0) * (t.resCapMul ?? 1), 0);
 
-// Coût en ressources d'une amélioration : tours gourmandes seulement, plus c'est haut plus c'est cher. L'énergie se paie en uranium.
+// Coût en ressources d'une amélioration : tours gourmandes seulement, plus c'est haut plus c'est cher.
 export function upgradeResCost(S: Game, t: Tower, p: number): Partial<Record<ResKind, number>> {
   const req = TOWER_RES_REQ[t.type];
   if (!S.MD.resources || !req) return {};
   const amt = Math.round(12 * (t.up[p] + 1) ** 1.4), out: Partial<Record<ResKind, number>> = {};
-  for (const k of Object.keys(req.need) as ResKind[]) { const kk = k === 'energy' ? 'uranium' : k; out[kk] = amt; }
+  for (const k of Object.keys(req.need) as ResKind[]) {
+    const kk = k === 'energy' ? 'uranium' : k;
+    out[kk] = amt;
+  }
   return out;
 }
-export const canPayRes = (S: Game, c: Partial<Record<ResKind, number>>) => Object.entries(c).every(([k, v]) => (S.res?.stock[k as ResKind] ?? 0) >= v!);
-export function payRes(S: Game, c: Partial<Record<ResKind, number>>) { for (const [k, v] of Object.entries(c)) S.res!.stock[k as ResKind] = (S.res!.stock[k as ResKind] ?? 0) - v!; }
-// Plus une tour est améliorée, plus elle consomme (+25 % par niveau acheté).
+export const canPayRes = (S: Game, c: Partial<Record<ResKind, number>>) =>
+  Object.entries(c).every(([k, v]) => (S.res?.stock[k as ResKind] ?? 0) >= v!);
+export function payRes(S: Game, c: Partial<Record<ResKind, number>>) {
+  for (const [k, v] of Object.entries(c)) S.res!.stock[k as ResKind] = (S.res!.stock[k as ResKind] ?? 0) - v!;
+}
 const hunger = (t: Tower) => 1 + .25 * (t.up[0] + t.up[1]);
 
 export const isResBuilding = (type: string) => type in RES_BUILDING;
@@ -139,6 +156,7 @@ export function initResState(m: MapDef, mi: number): ResState {
     overclock: false,
     wiringFrom: null,
     stock: {},
+    pktT: 0,
   };
 }
 
@@ -147,7 +165,7 @@ export function initTowerRes(t: Tower) {
   if (req) {
     t.resBuf = {};
     for (const [k, v] of Object.entries(req.need)) {
-      if (v) t.resBuf[k as ResKind] = Math.round(v.max * 0.55); // démarre à 55 % pour amorcer la vague 1
+      if (v) t.resBuf[k as ResKind] = Math.round(v.max * 0.55);
     }
   }
   const b = RES_BUILDING[t.type];
@@ -155,6 +173,8 @@ export function initTowerRes(t: Tower) {
     t.resBuf = {};
     if (b.outKind && b.outKind !== 'energy') t.resBuf[b.outKind] = Math.round((b.maxBuf ?? 40) * 0.25);
     if (b.inKind) t.resBuf[b.inKind] = 0;
+    if (t.type === 'res_runway') { t.resBuf.fuel = 0; t.resBuf.ammo = 0; }
+    if (t.type === 'res_synth') { t.resBuf.iron = 0; t.resBuf.fuel = 0; t.resBuf.chem = 0; t.resBuf.ammo = 0; }
   }
 }
 
@@ -169,28 +189,93 @@ export function maxLinkDist(a: Tower, b: Tower): number {
   return LINK_MAX_DIST * mul;
 }
 
+const synthOutputs = (t: Tower): ResKind[] => {
+  const r = t.synthRecipe ?? 0;
+  return r === 0 ? ['fuel', 'chem'] : r === 2 ? ['ammo'] : [];
+};
+const synthInputs = (t: Tower): ResKind[] => ((t.synthRecipe ?? 0) === 2 ? ['iron', 'crude'] : ['crude']);
+
+function isElecNode(t: Tower): boolean {
+  return (
+    t.type === 'res_nuclear' || t.type === 'res_solar' || t.type === 'res_pylon' || t.type === 'res_battery' ||
+    t.type === 'res_conveyor' || (t.type === 'res_synth' && (t.synthRecipe ?? 0) === 1) ||
+    !!TOWER_RES_REQ[t.type]?.need.energy ||
+    t.type === 'res_fuel' || t.type === 'res_chem' || t.type === 'res_ammo'
+  );
+}
+
+function dominantBufferKind(t: Tower): ResKind | null {
+  if (!t.resBuf) return null;
+  let best: ResKind | null = null, bv = 0.1;
+  for (const k of ALL_STOCKABLE) {
+    const v = t.resBuf[k] ?? 0;
+    if (v > bv) { bv = v; best = k; }
+  }
+  return best;
+}
+
 export function inferLinkKind(a: Tower, b: Tower): ResKind | null {
   const ba = RES_BUILDING[a.type], bb = RES_BUILDING[b.type];
   const reqA = TOWER_RES_REQ[a.type], reqB = TOWER_RES_REQ[b.type];
-  // Producteur -> stockage (QG, dépôt)
+
+  // Stockage <-> Producteur
   if (ba?.storage && STOCKABLE(bb?.outKind)) return bb!.outKind!;
   if (bb?.storage && STOCKABLE(ba?.outKind)) return ba!.outKind!;
-  // Flux orienté : producteur -> consommateur
+  if (ba?.storage && b.type === 'res_synth') return synthOutputs(b)[0] ?? 'fuel';
+  if (bb?.storage && a.type === 'res_synth') return synthOutputs(a)[0] ?? 'fuel';
+
+  // Assembleur Polyvalent <-> producteur/consommateur
+  if (a.type === 'res_synth') {
+    for (const ok of synthOutputs(a)) if (reqB?.need[ok] || bb?.inKind === ok) return ok;
+    for (const ik of synthInputs(a)) if (bb?.outKind === ik) return ik;
+  }
+  if (b.type === 'res_synth') {
+    for (const ok of synthOutputs(b)) if (reqA?.need[ok] || ba?.inKind === ok) return ok;
+    for (const ik of synthInputs(b)) if (ba?.outKind === ik) return ik;
+  }
+
+  // Producteur -> Consommateur direct
   if (ba?.outKind && bb?.inKind === ba.outKind) return ba.outKind;
   if (bb?.outKind && ba?.inKind === bb.outKind) return bb.outKind;
   if (ba?.outKind && reqB?.need[ba.outKind]) return ba.outKind;
   if (bb?.outKind && reqA?.need[bb.outKind]) return bb.outKind;
-  // Réseau électrique : centrale, pylône, batterie, tours électriques ou usines boostables
-  const isElecNode = (t: Tower) =>
-    t.type === 'res_nuclear' || t.type === 'res_pylon' || t.type === 'res_battery' ||
-    !!TOWER_RES_REQ[t.type]?.need.energy ||
-    t.type === 'res_fuel' || t.type === 'res_chem' || t.type === 'res_ammo';
-  if (isElecNode(a) && isElecNode(b)) return 'energy';
-  // Tuyaux de secours vers piste d'atterrissage (carburant/munitions)
-  if ((a.type === 'res_runway' && (bb?.outKind === 'fuel' || bb?.outKind === 'ammo')) ||
-      (b.type === 'res_runway' && (ba?.outKind === 'fuel' || ba?.outKind === 'ammo'))) {
-    return ba?.outKind ?? bb?.outKind ?? 'fuel';
+
+  // Piste <-> carburant / munitions / stockage / convoyeur
+  if (a.type === 'res_runway' && (bb?.outKind === 'fuel' || bb?.outKind === 'ammo' || b.type === 'res_synth' || bb?.storage || b.type === 'res_conveyor')) {
+    return bb?.outKind ?? (b.type === 'res_synth' ? (synthOutputs(b)[0] ?? 'fuel') : 'fuel');
   }
+  if (b.type === 'res_runway' && (ba?.outKind === 'fuel' || ba?.outKind === 'ammo' || a.type === 'res_synth' || ba?.storage || a.type === 'res_conveyor')) {
+    return ba?.outKind ?? (a.type === 'res_synth' ? (synthOutputs(a)[0] ?? 'fuel') : 'fuel');
+  }
+
+  // Convoyeur universel : transporte toute ressource stockable
+  if (a.type === 'res_conveyor' || b.type === 'res_conveyor') {
+    const other = a.type === 'res_conveyor' ? b : a;
+    const conv = a.type === 'res_conveyor' ? a : b;
+    const ob = RES_BUILDING[other.type];
+    const oreq = TOWER_RES_REQ[other.type];
+    if (STOCKABLE(ob?.outKind)) return ob!.outKind!;
+    if (STOCKABLE(ob?.inKind)) return ob!.inKind!;
+    if (oreq) {
+      const k = (Object.keys(oreq.need) as ResKind[]).find(STOCKABLE);
+      if (k) return k;
+    }
+    if (other.type === 'res_conveyor' || ob?.storage) return dominantBufferKind(conv) ?? 'ammo';
+  }
+
+  // Réseau électrique (inclut panneau solaire, centrale, pylône, batterie, assembleur thermique, convoyeur)
+  if (isElecNode(a) && isElecNode(b)) return 'energy';
+
+  // Stockage -> tour consommatrice (redistribution du QG/Dépôt)
+  if (ba?.storage && reqB) {
+    const k = (Object.keys(reqB.need) as ResKind[]).find(STOCKABLE);
+    if (k) return k;
+  }
+  if (bb?.storage && reqA) {
+    const k = (Object.keys(reqA.need) as ResKind[]).find(STOCKABLE);
+    if (k) return k;
+  }
+
   return null;
 }
 
@@ -204,9 +289,17 @@ export function toggleLink(S: Game, a: Tower, b: Tower): 'added' | 'removed' | '
   if (Math.hypot(a.x - b.x, a.y - b.y) > maxLinkDist(a, b)) return 'far';
   const k = inferLinkKind(a, b);
   if (!k) return 'invalid';
-  // Orienter a -> b du producteur vers le consommateur
+
   const ba = RES_BUILDING[a.type], bb = RES_BUILDING[b.type];
-  const swap = bb?.outKind === k && ba?.outKind !== k; // le flux va toujours de celui qui produit k vers l'autre
+  let swap = false;
+  if (bb?.outKind === k && ba?.outKind !== k) swap = true;
+  else if (b.type === 'res_synth' && synthOutputs(b).includes(k) && a.type !== 'res_synth') swap = true;
+  else if (ba?.inKind === k && bb?.inKind !== k) swap = true;
+  else if (TOWER_RES_REQ[a.type]?.need[k] && !TOWER_RES_REQ[b.type]?.need[k]) swap = true;
+  else if (ba?.storage && STOCKABLE(bb?.outKind)) swap = true;
+  else if (a.type === 'res_runway' && (bb?.outKind === 'fuel' || bb?.outKind === 'ammo' || bb?.storage || b.type === 'res_conveyor')) swap = true;
+  else if (b.type === 'res_conveyor' && a.type !== 'res_conveyor' && (ba?.inKind === k || !!TOWER_RES_REQ[a.type]?.need[k])) swap = true;
+
   S.res.links.push({ a: swap ? b.id : a.id, b: swap ? a.id : b.id, k, flow: 0 });
   return 'added';
 }
@@ -245,7 +338,46 @@ export function resRateMul(S: Game, t: Tower): number {
   return S.res.overclock && TOWER_RES_REQ[t.type]?.need.energy && (t.resBuf?.energy ?? 0) > 0 ? 0.78 : 1;
 }
 
-let packetClock = 0;
+export function resDmgMul(S: Game, t: Tower): number {
+  if (!S.MD.resources || !S.res || !TOWER_RES_REQ[t.type]?.need.ammo) return 1;
+  for (const a of S.towers) {
+    if (a.type === 'res_ammo' && a.up[0] >= 2) {
+      const ar = (RES_BUILDING.res_ammo.aura ?? 165) * (a.resRangeMul ?? 1);
+      if (Math.hypot(a.x - t.x, a.y - t.y) <= ar) return 1.2;
+      if (S.res.links.some(l => (l.a === a.id && l.b === t.id) || (l.b === a.id && l.a === t.id))) return 1.2;
+    }
+  }
+  return 1;
+}
+
+export function resPierceBonus(S: Game, t: Tower): number {
+  if (!S.MD.resources || !S.res) return 0;
+  return S.res.overclock && S.res.bat > 10 && TOWER_RES_REQ[t.type]?.need.energy && (t.resBuf?.energy ?? 0) > 0 ? 1 : 0;
+}
+
+function transferKinds(src: Tower, dst: Tower, linkKind: ResKind): ResKind[] {
+  if (src.type === 'res_conveyor' || dst.type === 'res_conveyor' || RES_BUILDING[src.type]?.storage || RES_BUILDING[dst.type]?.storage) {
+    const out: ResKind[] = [];
+    for (const k of ALL_STOCKABLE) {
+      if (dst.type === 'res_conveyor') {
+        if ((src.resBuf?.[k] ?? 0) > 0.2 || (RES_BUILDING[src.type]?.storage && linkKind === k)) out.push(k);
+      } else if (RES_BUILDING[dst.type]?.storage) {
+        if ((src.resBuf?.[k] ?? 0) > 0.2) out.push(k);
+      } else if (dst.type === 'res_synth') {
+        if (synthInputs(dst).includes(k)) out.push(k);
+      } else if (RES_BUILDING[dst.type]?.inKind === k) {
+        out.push(k);
+      } else if (TOWER_RES_REQ[dst.type]?.need[k]) {
+        out.push(k);
+      } else if (dst.type === 'res_runway' && (k === 'fuel' || k === 'ammo')) {
+        out.push(k);
+      }
+    }
+    return out.length ? out : [linkKind];
+  }
+  if (src.type === 'res_runway' && dst.type === 'avion') return ['fuel', 'ammo'];
+  return [linkKind];
+}
 
 export function stepResources(S: Game, dt: number) {
   const R = S.res;
@@ -261,7 +393,8 @@ export function stepResources(S: Game, dt: number) {
     }
   }
 
-  // 2. Production des extracteurs & usines
+  // 2. Production des extracteurs, usines et Assembleur Polyvalent
+  let thermalMw = 0;
   for (const t of S.towers) {
     const b = RES_BUILDING[t.type];
     if (!b || !t.resBuf) continue;
@@ -269,12 +402,50 @@ export function stepResources(S: Game, dt: number) {
     const capMul = t.resCapMul ?? 1;
     const maxB = (b.maxBuf ?? 50) * capMul;
 
+    if (t.type === 'res_synth') {
+      const rec = t.synthRecipe ?? 0;
+      const elecBoost = (t.resBuf.energy ?? 0) > 0 ? 1.3 : 1;
+      if (rec === 0) {
+        const needC = 2.2 * dt, haveC = t.resBuf.crude ?? 0;
+        if (haveC > 0.05 && ((t.resBuf.fuel ?? 0) < maxB - 0.05 || (t.resBuf.chem ?? 0) < maxB - 0.05)) {
+          const ratio = Math.min(1, haveC / needC);
+          t.resBuf.crude = Math.max(0, haveC - needC * ratio);
+          t.resBuf.fuel = Math.min(maxB, (t.resBuf.fuel ?? 0) + 4.5 * prodMul * elecBoost * ratio * dt);
+          t.resBuf.chem = Math.min(maxB, (t.resBuf.chem ?? 0) + 4.5 * prodMul * elecBoost * ratio * dt);
+          if (elecBoost > 1) t.resBuf.energy = Math.max(0, (t.resBuf.energy ?? 0) - 2.5 * dt);
+        }
+      } else if (rec === 1) {
+        const needC = 2.0 * dt, haveC = t.resBuf.crude ?? 0;
+        if (haveC > 0.05) {
+          const ratio = Math.min(1, haveC / needC);
+          t.resBuf.crude = Math.max(0, haveC - needC * ratio);
+          thermalMw += 30 * prodMul * ratio;
+        }
+      } else {
+        const needI = 2.2 * dt, needC = 1.0 * dt;
+        const haveI = t.resBuf.iron ?? 0, haveC = t.resBuf.crude ?? 0;
+        if (haveI > 0.05 && haveC > 0.05 && (t.resBuf.ammo ?? 0) < maxB - 0.05) {
+          const ratio = Math.min(1, haveI / needI, haveC / needC);
+          t.resBuf.iron = Math.max(0, haveI - needI * ratio);
+          t.resBuf.crude = Math.max(0, haveC - needC * ratio);
+          t.resBuf.ammo = Math.min(maxB, (t.resBuf.ammo ?? 0) + 6.0 * prodMul * elecBoost * ratio * dt);
+          if (!S.MD.noCash && S.running) {
+            S.cashF += 12 * prodMul * ratio * dt;
+            const w = Math.floor(S.cashF);
+            if (w > 0) { S.money += w; S.cashF -= w; }
+          }
+          if (elecBoost > 1) t.resBuf.energy = Math.max(0, (t.resBuf.energy ?? 0) - 2.5 * dt);
+        }
+      }
+      continue;
+    }
+
     if (b.deposit && b.outKind && b.outRate) {
       t.resBuf[b.outKind] = Math.min(maxB, (t.resBuf[b.outKind] ?? 0) + b.outRate * prodMul * dt);
     } else if (b.inKind && b.inRate && b.outKind && b.outKind !== 'energy' && b.outRate) {
       const need = b.inRate * dt;
       const have = t.resBuf[b.inKind] ?? 0;
-      if (have > 0.05 && (t.resBuf[b.outKind] ?? 0) < maxB - 0.05) { // sortie pleine : on ne gaspille plus la matière première
+      if (have > 0.05 && (t.resBuf[b.outKind] ?? 0) < maxB - 0.05) {
         const ratio = Math.min(1, have / need);
         const elecBoost = (t.resBuf.energy ?? 0) > 0 ? 1.35 : 1;
         t.resBuf[b.inKind] = Math.max(0, have - need * ratio);
@@ -284,58 +455,99 @@ export function stepResources(S: Game, dt: number) {
     }
   }
 
-  // 3. Transferts par câbles/conduits manuels (hors électricité)
-  const spawnPackets = (packetClock += dt) >= 0.28;
-  if (spawnPackets) packetClock = 0;
+  // 3. Transferts par câbles/conduits/convoyeurs
+  R.pktT = (R.pktT ?? 0) + dt;
+  const spawnPackets = R.pktT >= 0.28;
+  if (spawnPackets) R.pktT = 0;
 
   for (const l of R.links) {
     l.flow = Math.max(0, l.flow - dt * 2);
     if (l.k === 'energy') continue;
     const a = byId.get(l.a), b = byId.get(l.b);
-    if (!a || !b || !a.resBuf) continue;
-    if (RES_BUILDING[b.type]?.storage) { // vers le QG : seulement le surplus (au-delà du tiers du stock de l'usine)
-      const keep = (RES_BUILDING[a.type]?.maxBuf ?? 50) * (a.resCapMul ?? 1) * .35, room = storageCap(S) - (R.stock[l.k] ?? 0), amt = Math.min((a.resBuf[l.k] ?? 0) - keep, room, 14 * dt);
-      if (amt > 0.05) { a.resBuf[l.k] = (a.resBuf[l.k] ?? 0) - amt; R.stock[l.k] = (R.stock[l.k] ?? 0) + amt; l.flow = 1; if (spawnPackets && R.packets.length < 120) R.packets.push({ a: l.a, b: l.b, k: l.k, p: 0 }); }
-      continue;
-    }
-    if (!b.resBuf) continue;
-    const maxB = (RES_BUILDING[b.type]?.maxBuf ?? TOWER_RES_REQ[b.type]?.need[l.k]?.max ?? 80) * (b.resCapMul ?? 1);
-    const space = maxB - (b.resBuf[l.k] ?? 0);
-    const avail = a.resBuf[l.k] ?? 0;
-    if (space > 0.2 && avail > 0.2) {
-      const amt = Math.min(avail, space, 18 * dt);
-      a.resBuf[l.k] = avail - amt;
-      b.resBuf[l.k] = (b.resBuf[l.k] ?? 0) + amt;
-      l.flow = 1;
-      if (spawnPackets && R.packets.length < 120) R.packets.push({ a: l.a, b: l.b, k: l.k, p: 0 });
-    }
-  }
+    if (!a || !b) continue;
+    const speed = (a.type === 'res_conveyor' || b.type === 'res_conveyor')
+      ? 24 * Math.max(a.resProdMul ?? 1, b.resProdMul ?? 1)
+      : 18;
 
-  // 4. Transferts par aura de proximité (extracteur -> usine locale, usine -> tours proches, piste -> avion)
-  for (const src of S.towers) {
-    const b = RES_BUILDING[src.type];
-    if (!b?.aura || !src.resBuf) continue;
-    const auraR = b.aura * (src.resRangeMul ?? 1);
-    const kind = b.outKind;
-    if (!kind || kind === 'energy') continue;
-    for (const dst of S.towers) {
-      if (dst.id === src.id || !dst.resBuf) continue;
-      if (Math.hypot(dst.x - src.x, dst.y - src.y) > auraR) continue;
-      const dstB = RES_BUILDING[dst.type], dstReq = TOWER_RES_REQ[dst.type];
-      const wants = dstB?.inKind === kind || !!dstReq?.need[kind];
-      if (!wants) continue;
-      const maxB = (dstB?.maxBuf ?? dstReq?.need[kind]?.max ?? 80) * (dst.resCapMul ?? 1);
-      const space = maxB - (dst.resBuf[kind] ?? 0);
-      const avail = src.resBuf[kind] ?? 0;
+    const kinds = transferKinds(a, b, l.k);
+    for (const rk of kinds) {
+      // Source = QG/Dépôt : redistribue le stock vers le consommateur / convoyeur
+      if (RES_BUILDING[a.type]?.storage && b.resBuf) {
+        const maxB = (RES_BUILDING[b.type]?.maxBuf ?? TOWER_RES_REQ[b.type]?.need[rk]?.max ?? 80) * (b.resCapMul ?? 1);
+        const space = maxB - (b.resBuf[rk] ?? 0);
+        const avail = R.stock[rk] ?? 0;
+        if (space > 0.2 && avail > 0.2) {
+          const amt = Math.min(avail, space, speed * dt);
+          R.stock[rk] = avail - amt;
+          b.resBuf[rk] = (b.resBuf[rk] ?? 0) + amt;
+          l.flow = 1;
+          if (spawnPackets && R.packets.length < 120) R.packets.push({ a: l.a, b: l.b, k: rk, p: 0 });
+        }
+        continue;
+      }
+      if (!a.resBuf) continue;
+      // Destination = QG/Dépôt : stocke le surplus
+      if (RES_BUILDING[b.type]?.storage) {
+        const keep = a.type === 'res_conveyor' ? 0 : (RES_BUILDING[a.type]?.maxBuf ?? 50) * (a.resCapMul ?? 1) * .35;
+        const room = storageCap(S) - (R.stock[rk] ?? 0);
+        const amt = Math.min((a.resBuf[rk] ?? 0) - keep, room, speed * dt);
+        if (amt > 0.05) {
+          a.resBuf[rk] = (a.resBuf[rk] ?? 0) - amt;
+          R.stock[rk] = (R.stock[rk] ?? 0) + amt;
+          l.flow = 1;
+          if (spawnPackets && R.packets.length < 120) R.packets.push({ a: l.a, b: l.b, k: rk, p: 0 });
+        }
+        continue;
+      }
+      if (!b.resBuf) continue;
+      const maxB = (RES_BUILDING[b.type]?.maxBuf ?? TOWER_RES_REQ[b.type]?.need[rk]?.max ?? 80) * (b.resCapMul ?? 1);
+      const space = maxB - (b.resBuf[rk] ?? 0);
+      const avail = a.resBuf[rk] ?? 0;
       if (space > 0.2 && avail > 0.2) {
-        const amt = Math.min(avail, space, 14 * dt);
-        src.resBuf[kind] = avail - amt;
-        dst.resBuf[kind] = (dst.resBuf[kind] ?? 0) + amt;
+        const amt = Math.min(avail, space, speed * dt);
+        a.resBuf[rk] = avail - amt;
+        b.resBuf[rk] = (b.resBuf[rk] ?? 0) + amt;
+        l.flow = 1;
+        if (spawnPackets && R.packets.length < 120) R.packets.push({ a: l.a, b: l.b, k: rk, p: 0 });
       }
     }
   }
 
-  // 5. Réseau électrique (composantes connectées aux centrales nucléaires)
+  // 4. Transferts par aura de proximité (usines, piste -> avion, convoyeur -> voisins)
+  for (const src of S.towers) {
+    const b = RES_BUILDING[src.type];
+    if (!b?.aura || !src.resBuf) continue;
+    const auraR = b.aura * (src.resRangeMul ?? 1);
+    const outKinds: ResKind[] = src.type === 'res_synth'
+      ? synthOutputs(src)
+      : src.type === 'res_runway' || src.type === 'res_conveyor'
+        ? ALL_STOCKABLE
+        : (b.outKind && b.outKind !== 'energy' ? [b.outKind] : []);
+    if (!outKinds.length) continue;
+
+    for (const dst of S.towers) {
+      if (dst.id === src.id || !dst.resBuf) continue;
+      if (Math.hypot(dst.x - src.x, dst.y - src.y) > auraR) continue;
+      const dstB = RES_BUILDING[dst.type], dstReq = TOWER_RES_REQ[dst.type];
+      for (const kind of outKinds) {
+        if (src.type === 'res_runway' && dst.type !== 'avion') continue;
+        if (src.type === 'res_conveyor' && dst.type === 'res_conveyor') continue;
+        const wants = dstB?.inKind === kind || (dst.type === 'res_synth' && synthInputs(dst).includes(kind)) ||
+          !!dstReq?.need[kind] || (dst.type === 'res_runway' && (kind === 'fuel' || kind === 'ammo'));
+        if (!wants) continue;
+        const maxB = (dstB?.maxBuf ?? dstReq?.need[kind]?.max ?? 80) * (dst.resCapMul ?? 1);
+        const space = maxB - (dst.resBuf[kind] ?? 0);
+        const avail = src.resBuf[kind] ?? 0;
+        if (space > 0.2 && avail > 0.2) {
+          const amt = Math.min(avail, space, 16 * dt);
+          src.resBuf[kind] = avail - amt;
+          dst.resBuf[kind] = (dst.resBuf[kind] ?? 0) + amt;
+        }
+      }
+    }
+  }
+
+  // 5. Réseau électrique (centrales nucléaires, panneaux solaires, assembleurs thermiques)
   const adj = new Map<number, number[]>();
   for (const l of R.links) {
     if (l.k !== 'energy') continue;
@@ -346,7 +558,7 @@ export function stepResources(S: Game, dt: number) {
   }
   const powered = new Set<number>();
   const q: number[] = [];
-  let mwProd = 0;
+  let mwProd = thermalMw;
   let batMax = 50;
 
   for (const t of S.towers) {
@@ -360,6 +572,13 @@ export function stepResources(S: Game, dt: number) {
         powered.add(t.id);
         q.push(t.id);
       }
+    } else if (t.type === 'res_solar') {
+      mwProd += (RES_BUILDING.res_solar.mwOut ?? 22) * (t.resProdMul ?? 1);
+      powered.add(t.id);
+      q.push(t.id);
+    } else if (t.type === 'res_synth' && (t.synthRecipe ?? 0) === 1 && thermalMw > 0) {
+      powered.add(t.id);
+      q.push(t.id);
     }
   }
   while (q.length) {
@@ -368,17 +587,17 @@ export function stepResources(S: Game, dt: number) {
       if (!powered.has(nb)) { powered.add(nb); q.push(nb); }
     }
   }
-  // Pylônes & centrales distribuent aussi aux tours proches par aura
+  // Pylônes, centrales, solaires et convoyeurs distribuent aussi l'électricité par aura
   const poweredTowers = new Set<number>(powered);
   for (const id of powered) {
     const src = byId.get(id);
     if (!src) continue;
     const b = RES_BUILDING[src.type];
     if (src.type === 'res_battery') batMax += (b.batCap ?? 300) * (src.resCapMul ?? 1);
-    if (src.type === 'res_pylon' || src.type === 'res_nuclear') {
+    if (src.type === 'res_pylon' || src.type === 'res_nuclear' || src.type === 'res_solar' || src.type === 'res_conveyor') {
       const auraR = (b.aura ?? 110) * (src.resRangeMul ?? 1);
       for (const dst of S.towers) {
-        if ((TOWER_RES_REQ[dst.type]?.need.energy || dst.type === 'res_fuel' || dst.type === 'res_chem' || dst.type === 'res_ammo') &&
+        if ((TOWER_RES_REQ[dst.type]?.need.energy || dst.type === 'res_fuel' || dst.type === 'res_chem' || dst.type === 'res_ammo' || dst.type === 'res_synth') &&
             Math.hypot(dst.x - src.x, dst.y - src.y) <= auraR) {
           poweredTowers.add(dst.id);
         }
@@ -392,7 +611,7 @@ export function stepResources(S: Game, dt: number) {
     const t = byId.get(id);
     if (!t || !t.resBuf) continue;
     const req = TOWER_RES_REQ[t.type];
-    const isFactory = t.type === 'res_fuel' || t.type === 'res_chem' || t.type === 'res_ammo';
+    const isFactory = t.type === 'res_fuel' || t.type === 'res_chem' || t.type === 'res_ammo' || (t.type === 'res_synth' && (t.synthRecipe ?? 0) !== 1);
     const maxE = req?.need.energy?.max ?? (isFactory ? 60 : 0);
     if (!maxE) continue;
     if ((t.resBuf.energy ?? 0) < maxE * 0.99) {
@@ -421,7 +640,6 @@ export function stepResources(S: Game, dt: number) {
   }
   R.eff = eff;
 
-  // Recharge des condensateurs électriques + animation câbles
   for (const id of poweredTowers) {
     const t = byId.get(id);
     if (!t || !t.resBuf) continue;
@@ -437,16 +655,15 @@ export function stepResources(S: Game, dt: number) {
     }
   }
 
-  // Drain passif du radar quand une vague tourne
+  // Drain passif du radar et du souffleur quand une vague tourne
   if (S.running) {
     for (const t of S.towers) {
-      if (t.type === 'radar' && t.resBuf && (t.resBuf.energy ?? 0) > 0) {
-        t.resBuf.energy = Math.max(0, (t.resBuf.energy ?? 0) - 1.5 * dt);
+      if ((t.type === 'radar' || t.type === 'vent') && t.resBuf && (t.resBuf.energy ?? 0) > 0) {
+        t.resBuf.energy = Math.max(0, (t.resBuf.energy ?? 0) - 1.2 * dt);
       }
     }
   }
 
-  // Avance des paquets visuels le long des câbles
   for (let i = R.packets.length - 1; i >= 0; i--) {
     R.packets[i].p += dt * 1.9;
     if (R.packets[i].p >= 1) R.packets.splice(i, 1);
@@ -517,7 +734,6 @@ export function drawResOverlay(
   const byId = new Map<number, Tower>();
   for (const t of S.towers) byId.set(t.id, t);
 
-  // Auras des bâtiments logistiques sélectionnés ou en cours de pose
   if (selected && RES_BUILDING[selected.type]?.aura) {
     const ar = RES_BUILDING[selected.type].aura! * (selected.resRangeMul ?? 1);
     g.strokeStyle = 'rgba(250, 204, 21, 0.45)';
@@ -535,22 +751,51 @@ export function drawResOverlay(
     g.setLineDash([]);
   }
 
-  // Câbles & conduits
+  // Câbles, tuyaux et tapis roulants Factorio
   for (const l of R.links) {
     const a = byId.get(l.a), b = byId.get(l.b);
     if (!a || !b) continue;
+    const isBelt = a.type === 'res_conveyor' || b.type === 'res_conveyor' || l.k === 'iron' || l.k === 'uranium' || l.k === 'ammo';
+    const isPipe = l.k === 'crude' || l.k === 'fuel' || l.k === 'chem';
     const col = RES_META[l.k].color;
-    g.strokeStyle = 'rgba(0,0,0,0.45)';
-    g.lineWidth = 6;
-    g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke();
-    g.strokeStyle = col;
-    g.globalAlpha = l.flow > 0 ? 0.9 : 0.42;
-    g.lineWidth = 3;
-    g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke();
-    g.globalAlpha = 1;
+
+    if (l.k !== 'energy' && isBelt) {
+      // Tapis roulant industriel avec chevrons animés
+      g.strokeStyle = 'rgba(15, 23, 42, 0.85)';
+      g.lineWidth = 9;
+      g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke();
+      g.strokeStyle = '#475569';
+      g.lineWidth = 5;
+      g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke();
+      g.strokeStyle = col;
+      g.globalAlpha = l.flow > 0 ? 0.9 : 0.45;
+      g.lineWidth = 2.5;
+      g.setLineDash([6, 8]);
+      g.lineDashOffset = -(tm * (l.flow > 0 ? 45 : 10));
+      g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke();
+      g.setLineDash([]);
+      g.globalAlpha = 1;
+    } else if (isPipe) {
+      g.strokeStyle = 'rgba(15, 23, 42, 0.75)';
+      g.lineWidth = 8;
+      g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke();
+      g.strokeStyle = col;
+      g.globalAlpha = l.flow > 0 ? 0.95 : 0.5;
+      g.lineWidth = 4;
+      g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke();
+      g.globalAlpha = 1;
+    } else {
+      g.strokeStyle = 'rgba(0,0,0,0.45)';
+      g.lineWidth = 6;
+      g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke();
+      g.strokeStyle = col;
+      g.globalAlpha = l.flow > 0 ? 0.9 : 0.42;
+      g.lineWidth = 3;
+      g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke();
+      g.globalAlpha = 1;
+    }
   }
 
-  // Paquets animés
   for (const p of R.packets) {
     const a = byId.get(p.a), b = byId.get(p.b);
     if (!a || !b) continue;
@@ -561,7 +806,6 @@ export function drawResOverlay(
     g.beginPath(); g.arc(x, y, 3, 0, TAU); g.fill();
   }
 
-  // Prévisualisation du tirage de câble
   if (R.wiringFrom !== null && mouse.in) {
     const src = byId.get(R.wiringFrom);
     if (src) {
@@ -580,7 +824,6 @@ export function drawResOverlay(
     }
   }
 
-  // Barres de stock & alertes sur les tours
   for (const t of S.towers) {
     const req = TOWER_RES_REQ[t.type];
     const b = RES_BUILDING[t.type];
@@ -607,7 +850,9 @@ export function drawResOverlay(
         g.fillText(missing, t.x + 18, t.y - 17 + bob);
       }
     } else if (b && t.resBuf) {
-      const k = b.outKind && b.outKind !== 'energy' ? b.outKind : b.inKind;
+      const k = t.type === 'res_conveyor' ? dominantBufferKind(t)
+        : t.type === 'res_synth' ? (synthOutputs(t)[0] ?? 'crude')
+        : (b.outKind && b.outKind !== 'energy' ? b.outKind : b.inKind);
       if (k) {
         const cur = t.resBuf[k] ?? 0, max = (b.maxBuf ?? 50) * (t.resCapMul ?? 1);
         const pct = Math.max(0, Math.min(1, cur / max));
@@ -616,6 +861,14 @@ export function drawResOverlay(
         g.fillRect(bx - 1, by - 1, bw + 2, 5);
         g.fillStyle = RES_META[k].color;
         g.fillRect(bx, by, bw * pct, 3);
+      }
+      // Indicateur de goulot d'étranglement si l'usine n'a pas de matière première
+      const needIn = t.type === 'res_synth' ? 'crude' : b.inKind;
+      if (needIn && (t.resBuf[needIn] ?? 0) < 0.2) {
+        g.fillStyle = 'rgba(234, 88, 12, 0.9)';
+        g.beginPath(); g.arc(t.x + 17, t.y - 18, 7.5, 0, TAU); g.fill();
+        g.fillStyle = '#fff'; g.font = 'bold 10px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle';
+        g.fillText('!', t.x + 17, t.y - 17.5);
       }
     }
   }

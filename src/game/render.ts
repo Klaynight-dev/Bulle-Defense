@@ -88,12 +88,113 @@ export function blimpSprite(t: string) {
     g.stroke();
     g.fillStyle = '#00f0ff'; g.beginPath(); g.arc(0, 0, 7, 0, TAU); g.fill();
   }
+  if (B.blimp === 4 && !B.boss) {
+    g.strokeStyle = '#818cf8'; g.lineWidth = 3; g.beginPath();
+    g.moveTo(-a * .5, -b * .5); g.lineTo(a * .4, 0); g.lineTo(-a * .5, b * .5);
+    g.stroke();
+    g.fillStyle = '#c7d2fe'; g.beginPath(); g.arc(a * .25, 0, 5, 0, TAU); g.fill();
+  }
+  if (t === 'ddt') {
+    // Furtif Noir : chevrons furtifs sombres et réacteurs rouges
+    g.fillStyle = '#0f172a';
+    for (const px of [-a * .4, 0, a * .35]) {
+      g.beginPath(); g.moveTo(px - 6, -b * .7); g.lineTo(px + 6, 0); g.lineTo(px - 6, b * .7); g.closePath(); g.fill();
+    }
+    g.fillStyle = '#ef4444';
+    g.beginPath(); g.arc(-a * .68, -b * .32, 3, 0, TAU); g.arc(-a * .68, b * .32, 3, 0, TAU); g.fill();
+  }
+  if (t === 'titan_shield') {
+    // Bastion Prismatique : facettes violettes et cœur cristallin
+    g.strokeStyle = '#e9d5ff'; g.lineWidth = 2.5;
+    g.beginPath(); g.moveTo(-a * .45, 0); g.lineTo(0, -b * .7); g.lineTo(a * .45, 0); g.lineTo(0, b * .7); g.closePath(); g.stroke();
+    g.fillStyle = '#f3e8ff'; g.beginPath(); g.arc(0, 0, 6, 0, TAU); g.fill();
+  }
+  if (t === 'phantom_blimp') {
+    // Spectre Astral : anneaux spectraux
+    g.strokeStyle = 'rgba(199,210,254,.75)'; g.lineWidth = 2;
+    g.beginPath(); g.ellipse(0, 0, a * .65, b * .65, 0, 0, TAU); g.stroke();
+  }
+  if (t === 'behemoth') {
+    // Dreadnought Apex : plaques blindées et double cœur ardent
+    g.strokeStyle = '#fecaca'; g.lineWidth = 3;
+    for (const x of [-a * .35, a * .35]) { g.beginPath(); g.moveTo(x, -b * .8); g.lineTo(x, b * .8); g.stroke(); }
+    g.fillStyle = '#ef4444'; g.beginPath(); g.arc(a * .2, 0, 8, 0, TAU); g.fill();
+    g.fillStyle = '#fef08a'; g.beginPath(); g.arc(a * .2, 0, 3.5, 0, TAU); g.fill();
+  }
+  if (B.boss === 5) {
+    g.strokeStyle = '#fca5a5'; g.lineWidth = 3;
+    for (const y of [-b * .45, b * .45]) {
+      g.beginPath(); g.moveTo(-a * .7, y); g.lineTo(a * .4, y * .35); g.stroke();
+    }
+    g.fillStyle = '#ff2a2a'; g.beginPath(); g.arc(0, 0, 10, 0, TAU); g.fill();
+    g.fillStyle = '#fff'; g.beginPath(); g.arc(0, 0, 4, 0, TAU); g.fill();
+  }
+  if (B.boss === 6) {
+    // Singularité : noyau noir cerclé d'un disque d'accrétion rose/or
+    g.strokeStyle = '#f43f5e'; g.lineWidth = 3.5;
+    g.beginPath(); g.ellipse(0, 0, a * .72, b * .72, .2, 0, TAU); g.stroke();
+    g.strokeStyle = '#fde047'; g.lineWidth = 1.8;
+    g.beginPath(); g.ellipse(0, 0, a * .48, b * .48, -.2, 0, TAU); g.stroke();
+    g.fillStyle = '#030712'; g.beginPath(); g.arc(0, 0, 12, 0, TAU); g.fill();
+    g.strokeStyle = '#fb7185'; g.lineWidth = 2; g.stroke();
+  }
   g.restore();
   g.fillStyle = B.dark; g.beginPath(); g.roundRect(-a * .25, -b * .28, a * .5, b * .56, 5); g.fill();
   g.fillStyle = '#ffe9a8'; for (const x of [-a * .15, 0, a * .15]) { g.beginPath(); g.arc(x, 0, 2.2, 0, TAU); g.fill(); }
-  if (B.blimp === 3 || B.boss) {
+  if (B.blimp >= 3 || B.boss) {
     g.fillStyle = B.boss ? '#ff4040' : '#ffe14a'; g.font = `bold ${b * .9}px system-ui`; g.textAlign = 'center'; g.textBaseline = 'middle';
     g.fillText(B.boss ? '☠' : '★', a * .62, 0);
+  }
+  return bubCache[key] = c;
+}
+
+// ---------- Unités originales (Méca, Drone IEM, Égide, Parasite, Saboteur) ----------
+export function unitSprite(t: string, camo: boolean, rg: boolean) {
+  const key = 'u' + t + +camo + +rg;
+  if (bubCache[key]) return bubCache[key];
+  const B = BT[t], r = B.r, S = Math.ceil(r * 2.8 + 14), c = mkCanvas(S, S), g = ctx2d(c);
+  g.translate(S / 2, S / 2);
+  if (t === 'drone_emp') {
+    for (const [ox, oy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+      g.strokeStyle = '#0f172a'; g.lineWidth = 3; g.beginPath(); g.moveTo(0, 0); g.lineTo(ox * r * .85, oy * r * .85); g.stroke();
+      g.fillStyle = '#38bdf8'; g.beginPath(); g.arc(ox * r * .85, oy * r * .85, r * .34, 0, TAU); g.fill();
+      g.strokeStyle = 'rgba(224,242,254,.8)'; g.lineWidth = 1.5; g.stroke();
+    }
+    g.fillStyle = '#0369a1'; g.strokeStyle = '#e0f2fe'; g.lineWidth = 2;
+    g.beginPath(); g.arc(0, 0, r * .55, 0, TAU); g.fill(); g.stroke();
+    g.fillStyle = '#00f0ff'; g.beginPath(); g.arc(0, 0, r * .24, 0, TAU); g.fill();
+  } else if (t === 'mecha') {
+    g.fillStyle = '#334155'; g.strokeStyle = '#0f172a'; g.lineWidth = 2.5;
+    g.beginPath();
+    for (let i = 0; i < 8; i++) { const a = i * TAU / 8 + TAU / 16; g.lineTo(Math.cos(a) * r, Math.sin(a) * r); }
+    g.closePath(); g.fill(); g.stroke();
+    g.fillStyle = '#64748b'; g.beginPath(); g.roundRect(-r * .65, -r * .55, r * 1.3, r * 1.1, 4); g.fill(); g.stroke();
+    g.fillStyle = '#cbd5e1'; g.fillRect(-r * .8, -r * .25, r * .25, r * .5); g.fillRect(r * .55, -r * .25, r * .25, r * .5);
+    g.fillStyle = '#ef4444'; g.fillRect(-r * .38, -r * .14, r * .76, r * .24);
+  } else if (t === 'aegis') {
+    g.fillStyle = 'rgba(139,92,246,.22)'; g.strokeStyle = '#ddd6fe'; g.lineWidth = 2;
+    g.beginPath(); for (let i = 0; i < 6; i++) { const a = i * TAU / 6; g.lineTo(Math.cos(a) * (r + 3), Math.sin(a) * (r + 3)); } g.closePath(); g.fill(); g.stroke();
+    g.fillStyle = '#5b21b6'; g.beginPath(); for (let i = 0; i < 6; i++) { const a = i * TAU / 6; g.lineTo(Math.cos(a) * r * .72, Math.sin(a) * r * .72); } g.closePath(); g.fill();
+    g.fillStyle = '#c4b5fd'; g.beginPath(); g.arc(0, 0, r * .32, 0, TAU); g.fill();
+  } else if (t === 'parasite') {
+    g.fillStyle = '#3f6212'; g.strokeStyle = '#d9f99d'; g.lineWidth = 2;
+    g.beginPath(); g.ellipse(0, 0, r, r * .78, 0, 0, TAU); g.fill(); g.stroke();
+    g.fillStyle = '#a3e635'; g.beginPath(); g.arc(r * .35, 0, r * .32, 0, TAU); g.fill();
+    g.strokeStyle = '#bef264'; g.lineWidth = 2;
+    for (const s of [-1, 1]) { g.beginPath(); g.moveTo(-r * .5, s * r * .4); g.lineTo(-r * 1.05, s * r * .85); g.stroke(); }
+  } else {
+    // saboteur
+    g.fillStyle = '#1e1b18'; g.strokeStyle = '#fb923c'; g.lineWidth = 2.5;
+    g.beginPath(); g.moveTo(r * 1.05, 0); g.lineTo(-r * .8, -r * .8); g.lineTo(-r * .45, 0); g.lineTo(-r * .8, r * .8); g.closePath();
+    g.fill(); g.stroke();
+    g.fillStyle = '#f97316'; g.beginPath(); g.arc(0, 0, r * .35, 0, TAU); g.fill();
+    g.fillStyle = '#fed7aa'; g.beginPath(); g.arc(r * .3, 0, 2.5, 0, TAU); g.fill();
+  }
+  if (camo) {
+    g.fillStyle = 'rgba(78,107,37,.45)'; g.beginPath(); g.arc(-r * .3, -r * .2, r * .45, 0, TAU); g.fill();
+  }
+  if (rg) {
+    g.strokeStyle = '#ff4fd8'; g.lineWidth = 2; g.setLineDash([3, 3]); g.beginPath(); g.arc(0, 0, r + 4, 0, TAU); g.stroke(); g.setLineDash([]);
   }
   return bubCache[key] = c;
 }
@@ -168,6 +269,7 @@ const TV: Record<string, Look> = {
   res_uranium: { fixed: true }, res_nuclear: { fixed: true }, res_pump: { fixed: true }, res_fuel: { fixed: true },
   res_chem: { fixed: true }, res_iron: { fixed: true }, res_ammo: { fixed: true }, res_runway: { fixed: true },
   res_pylon: { fixed: true }, res_battery: { fixed: true }, res_hq: { fixed: true }, res_depot: { fixed: true },
+  res_conveyor: { fixed: true }, res_solar: { fixed: true }, res_synth: { fixed: true },
 };
 
 // Tourelles dessinées à la main (même style plat que la planche Kenney), canon vers le haut, centrées sur 64x64.
@@ -179,13 +281,73 @@ const rect = (g: G, x: number, y: number, w: number, h: number, r = 3) => { g.be
 const poly = (g: G, n: number, r: number, rot = 0, x = 0, y = 0) => { g.beginPath(); for (let i = 0; i < n; i++) { const a = rot + i * TAU / n; g.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r); } g.closePath(); };
 const shine = (g: G, x: number, y: number, r: number) => { g.beginPath(); g.ellipse(x - r * .35, y - r * .4, r * .32, r * .17, -.6, 0, TAU); g.fillStyle = 'rgba(255,255,255,.4)'; g.fill(); };
 const TOP: Record<string, (g: G, v?: string) => void> = {
-  navire: (g, v) => {
-    const im = v && loadedImg(v);
-    if (im) { g.drawImage(im, -17, -29, 34, 58); return; } // sprite Kenney (Pirate Pack) ; le tracé ci-dessous sert pendant le chargement
-    g.beginPath(); g.moveTo(0, -29); g.quadraticCurveTo(16, -12, 13, 19); g.lineTo(-13, 19); g.quadraticCurveTo(-16, -12, 0, -29); g.closePath(); fill(g, '#8a5a2b', '#3a2614');
-    rect(g, -9, -8, 18, 20, 3); fill(g, '#d9c08a', '#6b4a2b', 1.5);
-    for (const x of [-5, 5]) { rect(g, x - 2.5, -22, 5, 14, 2); fill(g, '#3b3b42'); }
-    circ(g, 0, 2, 5); fill(g, '#3b3b42'); line(g, '#fff', 2, 0, -3, 0, 14); g.beginPath(); g.moveTo(1, 0); g.lineTo(9, 5); g.lineTo(1, 10); g.closePath(); fill(g, '#e04a3a', '', 0);
+  navire: (g, v = 'base') => {
+    if (v === 'base') {
+      const im = loadedImg('ship1');
+      if (im) { g.drawImage(im, -17, -29, 34, 58); return; }
+      g.beginPath(); g.moveTo(0, -29); g.quadraticCurveTo(16, -12, 13, 19); g.lineTo(-13, 19); g.quadraticCurveTo(-16, -12, 0, -29); g.closePath(); fill(g, '#8a5a2b', '#3a2614');
+      rect(g, -9, -8, 18, 20, 3); fill(g, '#d9c08a', '#6b4a2b', 1.5);
+      for (const x of [-5, 5]) { rect(g, x - 2.5, -22, 5, 14, 2); fill(g, '#3b3b42'); }
+      circ(g, 0, 2, 5); fill(g, '#3b3b42'); line(g, '#fff', 2, 0, -3, 0, 14);
+      g.beginPath(); g.moveTo(1, 0); g.lineTo(9, 5); g.lineTo(1, 10); g.closePath(); fill(g, '#e04a3a', '', 0);
+      return;
+    }
+    if (v.startsWith('navL')) {
+      // Voie gauche (Cuirassé / Torpilleur / Armada) : coque blindée acier & canons de bordée
+      const tier = +v.slice(4);
+      const hull = tier >= 5 ? '#1e293b' : tier >= 4 ? '#334155' : '#475569';
+      const trim = tier >= 5 ? '#fbbf24' : tier >= 4 ? '#d97706' : '#94a3b8';
+      g.beginPath(); g.moveTo(0, -30); g.lineTo(15, -13); g.lineTo(15, 22); g.lineTo(-15, 22); g.lineTo(-15, -13); g.closePath();
+      fill(g, hull, '#0f172a', 2.2);
+      rect(g, -10, -14, 20, 31, 3); fill(g, '#64748b', trim, 1.5);
+      // Canons de bordée saillants
+      const ports = tier >= 5 ? [-10, -2, 6, 14] : [-8, 2, 12];
+      for (const py of ports) for (const s of [-1, 1]) {
+        rect(g, s > 0 ? 12 : -19, py - 2, 7, 4, 1); fill(g, '#1f2937', trim, 1);
+      }
+      // Tubes lance-torpilles sur L3+
+      if (tier >= 3) {
+        for (const s of [-1, 1]) { rect(g, s * 7 - 2.5, -23, 5, 11, 1.5); fill(g, '#dc2626', '#450a0a', 1); }
+      }
+      // Tourelles lourdes
+      circ(g, 0, -9, tier >= 4 ? 7 : 5.5); fill(g, '#1f2937', trim, 1.5);
+      for (const ox of tier >= 4 ? [-2.5, 0, 2.5] : [-2, 2]) {
+        rect(g, ox - 1, -24, 2, 14, 1); fill(g, '#cbd5e1', '', 0);
+      }
+      if (tier >= 4) {
+        circ(g, 0, 10, 6.5); fill(g, '#1f2937', trim, 1.5);
+        rect(g, -3, 10, 6, 12, 1); fill(g, '#cbd5e1', '', 0);
+        // Pavillon amiral rouge et or
+        rect(g, -5, -1, 10, 5, 1); fill(g, '#dc2626', '#fbbf24', 1);
+      }
+      return;
+    }
+    // Voie droite (Vigie / Porte-canons / Flotte fantôme) : coque fine rapide, voiles & radar ou aura spectrale
+    const tier = +v.slice(4);
+    const ghost = tier >= 5;
+    const hull = ghost ? '#1e1b4b' : tier >= 4 ? '#0f172a' : '#7c4d25';
+    const edge = ghost ? '#38bdf8' : tier >= 4 ? '#38bdf8' : '#3a2310';
+    const sail = ghost ? 'rgba(56,189,248,.72)' : tier >= 3 ? '#e0f2fe' : '#fff8e7';
+    if (ghost) {
+      circ(g, 0, 0, 27); g.fillStyle = 'rgba(56,189,248,.18)'; g.fill();
+    }
+    g.beginPath(); g.moveTo(0, -31); g.quadraticCurveTo(13, -10, 10, 23); g.lineTo(-10, 23); g.quadraticCurveTo(-13, -10, 0, -31); g.closePath();
+    fill(g, hull, edge, 2);
+    // Tourelles rapides proue & poupe
+    circ(g, 0, -14, 4.5); fill(g, ghost ? '#38bdf8' : '#334155', edge, 1.2);
+    rect(g, -1.5, -25, 3, 11, 1); fill(g, ghost ? '#a5f3fc' : '#e2e8f0', '', 0);
+    if (tier >= 4) {
+      circ(g, 0, 13, 4.5); fill(g, ghost ? '#a855f7' : '#334155', edge, 1.2);
+    }
+    // Voiles triangulaires élancées / ailes spectrales
+    g.beginPath(); g.moveTo(0, -10); g.lineTo(18, 6); g.lineTo(0, 3); g.lineTo(-18, 6); g.closePath();
+    fill(g, sail, ghost ? '#a855f7' : '#64748b', 1.3);
+    if (tier >= 3) {
+      g.beginPath(); g.moveTo(0, 4); g.lineTo(13, 17); g.lineTo(0, 14); g.lineTo(-13, 17); g.closePath();
+      fill(g, sail, ghost ? '#38bdf8' : '#64748b', 1.2);
+    }
+    // Mât radar / vigie
+    circ(g, 0, -1, 4); fill(g, ghost ? '#e0f2fe' : '#fbbf24', edge, 1.2);
   },
   ver: g => {
     g.beginPath(); g.ellipse(0, 4, 21, 17, 0, 0, TAU); fill(g, '#c9a46a', '#8a6a3a');
@@ -228,11 +390,19 @@ const TOP: Record<string, (g: G, v?: string) => void> = {
     g.beginPath(); g.moveTo(0, -33); g.lineTo(-7, -21); g.lineTo(7, -21); g.closePath(); fill(g, '#cfd8e0', '#4a5560');
     rect(g, -13, -6, 26, 22, 7); fill(g, '#2f5f8f'); circ(g, 0, 7, 5); g.strokeStyle = '#d9c08a'; g.lineWidth = 2.5; g.stroke(); shine(g, 0, 3, 12);
   },
-  laser: g => {
-    rect(g, -5, -29, 10, 26, 3); fill(g, '#454a57');
-    for (const y of [-22, -14]) { rect(g, -6, y, 12, 3, 1); fill(g, '#ff3a7a', '', 0); }
-    circ(g, 0, -29, 4); fill(g, '#ffb3cf', '#ff3a7a', 1.5);
-    poly(g, 6, 16, 0, 0, 2); fill(g, '#2c2f38'); circ(g, 0, 2, 6); fill(g, '#ff3a7a'); shine(g, 0, 2, 6);
+  laser: (g, v = '') => {
+    const prism = v.includes('P');
+    const death = v.includes('D');
+    const col = death ? '#a855f7' : '#ff3a7a';
+    const core = death ? '#f3e8ff' : '#ffb3cf';
+    if (prism) {
+      for (const ox of [-9, 9]) { rect(g, ox - 2, -23, 4, 15, 2); fill(g, '#334155', col, 1.2); }
+    }
+    rect(g, -5, -29, 10, 26, 3); fill(g, death ? '#1e1b4b' : '#454a57', '#0f172a', 1.8);
+    for (const y of [-22, -14]) { rect(g, -6, y, 12, 3, 1); fill(g, col, '', 0); }
+    circ(g, 0, -29, prism ? 5.5 : 4); fill(g, core, col, 1.5);
+    poly(g, 6, 16, 0, 0, 2); fill(g, death ? '#1e1b4b' : '#2c2f38');
+    circ(g, 0, 2, 6); fill(g, col); shine(g, 0, 2, 6);
   },
   vent: g => { circ(g, 0, 0, 19); fill(g, '#9fb3c2'); circ(g, 0, 0, 15); fill(g, '#2d3a44', '#6d8090'); },
   ruche: g => {
@@ -314,6 +484,26 @@ const TOP: Record<string, (g: G, v?: string) => void> = {
     rect(g, -11, -12, 22, 24, 2); fill(g, '#1e293b', '#0284c7', 1);
     for (let y = -8; y <= 6; y += 7) { rect(g, -8, y, 16, 4, 1); fill(g, '#4ade80', '', 0); }
   },
+  res_conveyor: g => {
+    poly(g, 8, 16); fill(g, '#1e293b', '#94a3b8');
+    rect(g, -10, -10, 20, 20, 3); fill(g, '#334155', '#475569', 1.5);
+    line(g, '#facc15', 2.5, -5, -4, 0, 0, -5, 4);
+    line(g, '#facc15', 2.5, 2, -4, 7, 0, 2, 4);
+  },
+  res_solar: g => {
+    rect(g, -20, -16, 40, 32, 4); fill(g, '#0f172a', '#38bdf8');
+    for (const x of [-15, 2]) {
+      rect(g, x, -12, 13, 24, 2); fill(g, '#1d4ed8', '#93c5fd', 1.2);
+      line(g, 'rgba(147,197,253,.55)', 1, x, 0, x + 13, 0);
+      line(g, 'rgba(147,197,253,.55)', 1, x + 6.5, -12, x + 6.5, 12);
+    }
+  },
+  res_synth: (g, v = '0') => {
+    rect(g, -20, -18, 40, 36, 5); fill(g, '#1e293b', '#f59e0b');
+    const col = v === '1' ? '#38bdf8' : v === '2' ? '#facc15' : '#a78bfa';
+    circ(g, 0, -2, 9); fill(g, col, '#0f172a', 1.5); shine(g, 0, -2, 7);
+    rect(g, -14, 9, 28, 5, 2); fill(g, '#fb923c', '#7c2d12', 1);
+  },
 };
 // Bâtiments logistiques : sprites Kenney (Sci-Fi RTS) ; le tracé à la main reste en secours le temps du chargement.
 const RTS: Record<string, string> = {'res_uranium': 'rts01', 'res_iron': 'rts02', 'res_pump': 'rts03', 'res_nuclear': 'rts05', 'res_ammo': 'rts06', 'res_fuel': 'rts07', 'res_hq': 'rts10', 'res_chem': 'rts11', 'res_pylon': 'rts12', 'res_depot': 'rts14', 'res_battery': 'rts15'};
@@ -349,12 +539,22 @@ function getTeslaGlow() {
   return c;
 }
 export function drawTower(g: CanvasRenderingContext2D, t: Tower, x: number, y: number, tm: number, sel = false) {
-  const v = TV[t.type], s = .7 + .025 * (t.up[0] + t.up[1]), lvl = Math.max(t.up[0], t.up[1]);
+  const pop = t.popAnim && t.popAnim > 0 ? 1 + Math.sin((t.popAnim / 0.22) * Math.PI) * 0.16 : 1;
+  const v = TV[t.type], s = (.7 + .025 * (t.up[0] + t.up[1])) * pop, lvl = Math.max(t.up[0], t.up[1]);
   if (lvl >= 3) {
-    g.fillStyle = lvl === 5 ? 'rgba(255,230,80,.55)' : t.up[0] >= 3 ? 'rgba(255,170,40,.35)' : 'rgba(60,200,255,.35)';
-    g.beginPath(); g.arc(x, y, (lvl === 5 ? 36 : 30) + Math.sin(tm * 4) * 2, 0, TAU); g.fill();
+    // Socle tactique octogonal gravé selon la spécialisation (voie gauche ambre, droite cyan, T5 or)
+    const accent = lvl === 5 ? '#ffd84a' : t.up[0] >= 3 ? '#ff9d2e' : '#38bdf8';
+    g.save();
+    g.translate(x, y);
+    poly(g, 8, (lvl === 5 ? 29 : 25) + (lvl === 5 ? Math.sin(tm * 3) * 1.2 : 0), TAU / 16);
+    g.fillStyle = lvl === 5 ? 'rgba(255,216,74,.22)' : t.up[0] >= 3 ? 'rgba(255,157,46,.18)' : 'rgba(56,189,248,.18)';
+    g.fill();
+    g.strokeStyle = accent;
+    g.lineWidth = lvl === 5 ? 2.4 : 1.6;
+    g.stroke();
+    g.restore();
   }
-  if (sel) { g.strokeStyle = '#fff'; g.lineWidth = 2; g.beginPath(); g.arc(x, y, 28, 0, TAU); g.stroke(); }
+  if (sel) { g.strokeStyle = '#fff'; g.lineWidth = 2; g.beginPath(); g.arc(x, y, 29, 0, TAU); g.stroke(); }
   g.fillStyle = 'rgba(0,0,0,.25)'; g.beginPath(); g.ellipse(x + 3, y + 6, 22 * s, 16 * s, 0, 0, TAU); g.fill();
   if (t.type === 'char') {
     spr(g, t.twin ? 270 : 269, x, y, t.body, s * 1.05);
@@ -362,24 +562,46 @@ export function drawTower(g: CanvasRenderingContext2D, t: Tower, x: number, y: n
   } else {
     if (v.base) spr(g, v.base, x, y, 0, s);
     if (t.type === 'avion') { g.fillStyle = '#fff'; g.font = 'bold 18px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('H', x, y + 1); }
-    else if (v.soldier) spr(g, v.soldier, x, y, t.ang, s * 1.35);
-    else if (v.spin) {
+    else if (v.soldier) {
+      spr(g, v.soldier, x, y, t.ang, s * 1.35);
+      if (t.up[0] >= 3) {
+        // Canon railgun allongé sur le Tireur d'élite voie gauche
+        g.save(); g.translate(x, y); g.rotate(t.ang);
+        g.fillStyle = t.up[0] === 5 ? '#38bdf8' : '#334155'; g.fillRect(10 * s, -2, 18 * s, 4);
+        g.restore();
+      }
+    } else if (v.spin) {
       g.save(); g.translate(x, y); g.rotate(tm * (t.mode === 'ring' ? 4 : 1));
       g.fillStyle = t.mode === 'ring' ? '#ff7a1a' : t.proj === 'fire' ? '#e8692a' : '#5b3a85';
       const n = t.burst || 8;
       for (let i = 0; i < n; i++) { g.rotate(TAU / n); g.beginPath(); g.moveTo(14 * s, -3); g.lineTo(26 * s, 0); g.lineTo(14 * s, 3); g.fill(); }
       g.restore();
       drawTop(g, t.type, x, y, tm, s);
-    } else if (TOP[t.type]) drawTop(g, t.type, x, y, v.fixed ? 0 : t.ang + Math.PI / 2, s, t.type === 'navire' ? 'ship' + (lvl >= 4 ? 3 : lvl >= 2 ? 2 : 1) : RTS[t.type] ?? '');
-    else if (v.top) {
+    } else if (TOP[t.type]) {
+      let variant = RTS[t.type] ?? '';
+      if (t.type === 'navire') {
+        variant = t.up[0] >= 2 && t.up[0] >= t.up[1] ? 'navL' + t.up[0] : t.up[1] >= 2 ? 'navR' + t.up[1] : 'base';
+      } else if (t.type === 'laser') {
+        variant = (t.multi >= 3 ? 'P' : '') + (t.up[1] >= 4 ? 'D' : '');
+      } else if (t.type === 'res_synth') {
+        variant = String(t.synthRecipe ?? 0);
+      }
+      drawTop(g, t.type, x, y, v.fixed ? 0 : t.ang + Math.PI / 2, s, variant);
+    } else if (v.top) {
       let top = v.top;
       if (t.type === 'roquette' && t.homing) top = 206;
       if (t.type === 'mitra' && t.multi > 1) top = 251;
       spr(g, top, x, y, v.fixed ? 0 : t.ang + Math.PI / 2, s, t.type === 'mitra' && t.multi > 1 ? '#7d8790' : v.tint);
     }
     if (t.type === 'tesla') {
-      const r = 11 + Math.sin(tm * 9) * 2;
+      const r = 11 + Math.sin(tm * 9) * 2 + (t.up[0] >= 4 ? 2 : 0);
       g.drawImage(getTeslaGlow(), x - r, y - r, r * 2, r * 2);
+    }
+    if (t.type === 'laser' && ((t.overheat ?? 0) > 0.05 || (t.coolT ?? 0) > 0)) {
+      const hp = t.coolT && t.coolT > 0 ? 1 : Math.min(1, (t.overheat ?? 0) / Math.max(0.5, t.heatMax));
+      g.strokeStyle = t.coolT && t.coolT > 0 ? '#38bdf8' : hp > 0.7 ? '#ef4444' : '#fb923c';
+      g.lineWidth = 3;
+      g.beginPath(); g.arc(x, y, 22, -Math.PI / 2, -Math.PI / 2 + TAU * hp); g.stroke();
     }
     if (t.type === 'radar') {
       g.save(); g.translate(x, y); g.rotate(tm * 2);
@@ -402,12 +624,23 @@ export function drawTower(g: CanvasRenderingContext2D, t: Tower, x: number, y: n
     }
   }
   if (t.up[0] || t.up[1]) g.drawImage(pips(t.up), x - 34, y + 20);
-  if (t.disabledT && t.disabledT > 0) {
-    g.strokeStyle = '#00f0ff'; g.lineWidth = 2.5;
-    g.beginPath(); g.arc(x, y, 26 + Math.sin(tm * 8) * 3, 0, TAU); g.stroke();
-    g.fillStyle = 'rgba(0,240,255,.18)'; g.fill();
-    g.fillStyle = '#00f0ff'; g.font = 'bold 13px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.fillText('⚡', x, y - 22);
+  if (t.sabotaged || (t.disabledT && t.disabledT > 0)) {
+    const pulse = 25 + Math.sin(tm * 8) * 3;
+    g.strokeStyle = t.sabotaged ? '#ef4444' : '#00f0ff';
+    g.lineWidth = 2.5;
+    g.beginPath(); g.arc(x, y, pulse, 0, TAU); g.stroke();
+    g.fillStyle = t.sabotaged ? 'rgba(239,68,68,.22)' : 'rgba(0,240,255,.18)';
+    g.fill();
+    if (t.sabotaged && t.rebootCost) {
+      g.fillStyle = '#0f172a';
+      g.beginPath(); g.roundRect(x - 24, y - 34, 48, 15, 4); g.fill();
+      g.strokeStyle = '#ef4444'; g.lineWidth = 1.2; g.stroke();
+      g.fillStyle = '#fef08a'; g.font = 'bold 10px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText(`⚡${t.rebootCost}$`, x, y - 26);
+    } else {
+      g.fillStyle = '#00f0ff'; g.font = 'bold 13px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText('⚡', x, y - 22);
+    }
   }
 }
 // Pastilles d'amélioration pré-rendues : 1 drawImage au lieu de 20 tracés par tour et par image.
@@ -434,6 +667,21 @@ export function drawPlane(g: CanvasRenderingContext2D, t: Tower) {
   const big = t.kind === 'normal';
   g.globalAlpha = .3; spr(g, 294, t.px + 14, t.py + 18, t.hd, .85); g.globalAlpha = 1;
   spr(g, big ? 272 : 271, t.px, t.py, t.hd, big ? 1.05 : .9);
+}
+
+export function paintLiveTowerIcon(c: HTMLCanvasElement, t: Tower) {
+  const g = ctx2d(c);
+  g.setTransform(c.width / 64, 0, 0, c.height / 64, 0, 0);
+  g.clearRect(0, 0, 64, 64);
+  if (t.type === 'avion') {
+    spr(g, 184, 32, 32, 0, .8);
+    spr(g, t.kind === 'normal' ? 272 : 271, 32, 30, -Math.PI / 2, .85);
+    return;
+  }
+  const savedAng = t.ang, savedBody = t.body;
+  t.ang = -Math.PI / 2; t.body = -Math.PI / 2;
+  drawTower(g, t, 32, 30, 0);
+  t.ang = savedAng; t.body = savedBody;
 }
 
 // Tour « fantôme » sans état de partie : sert à l'aperçu de placement et aux icônes.
@@ -486,7 +734,7 @@ export function paintTowerIcon(c: HTMLCanvasElement, type: string) {
 export function paintBubbleIcon(c: HTMLCanvasElement, t: string, camo = false, rg = false) {
   const g = ctx2d(c), w = c.width, h = c.height;
   g.clearRect(0, 0, w, h);
-  const b = BT[t].blimp ? blimpSprite(t) : bubbleSprite(t, camo, rg);
+  const b = BT[t].blimp ? blimpSprite(t) : BT[t].unit ? unitSprite(t, camo, rg) : bubbleSprite(t, camo, rg);
   const s = BT[t].blimp ? (w - 2) / b.width : Math.min(1, (h - 2) / b.height) * w / 30;
   g.drawImage(b, w / 2 - b.width * s / 2, h / 2 - b.height * s / 2, b.width * s, b.height * s);
 }
